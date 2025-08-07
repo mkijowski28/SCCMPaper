@@ -1,0 +1,3905 @@
+---
+title: "All the Code"
+output: html_document
+date: '2025-08-07'
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+This contains the code for all of the paper. For reference not all of the code i here is relevant to the paper (some contained extra information we choose not to use) but all fo the data that is in our paper is derived from said code. 
+Install packages 
+```{r}
+  require(ggplot2)
+  #library(ggplot2)
+  library(dplyr)
+  #library(tidyr)
+  library(knitr)
+  library(lubridate)
+  #installed.packages()
+  install.packages("duckdb")
+  library(duckdb)
+```
+  Loading up the connectoin 
+```{r}
+  stopifnot(Sys.getenv('PICU_CDS_MULTISITE_PATH') != '')
+stopifnot(Sys.getenv('DUCKDB_FILENAME') != '')
+db.file <- file.path(
+  Sys.getenv('PICU_CDS_MULTISITE_PATH'), # Shared drive path
+  "combined_db_dev_1_1_3.duckdb"         # New database file name
+)
+
+# Stop if the file does not exist
+stopifnot(file.exists(db.file))
+
+# Connect to the database file
+con <- DBI::dbConnect(
+  duckdb::duckdb(), 
+  dbdir = db.file,
+  read_only = TRUE
+)
+```
+Total Characters 
+```{r}
+totalcharacters <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+    TOTAL_NOTE_LENGTH
+  FROM choa.doc_single
+  ")
+) #gets just the total note length of each character for every column 
+summary(totalcharacters)
+
+totalcharacters.r <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+    TOTAL_NOTE_LENGTH
+  FROM urmc.doc_single
+  ")
+) #gets just the total note length of each character for every column 
+summary(totalcharacters.r)
+totalcharacters <- totalcharacters%>%
+  mutate(Site = "CHOA") #this just adds the site on 
+totalcharacters.r <- totalcharacters.r %>%
+  mutate(Site = "Rochester") #adds the second site on 
+individualnotelength <- rbind(totalcharacters, totalcharacters.r) #this binds it and preserves what site it was from 
+ggplot(individualnotelength, aes(x = Site, y = TOTAL_NOTE_LENGTH, fill = Site)) +
+  geom_boxplot() +
+  labs(title = "Box and Whisker Plot for Total Note Length of CHOA vs URMC",
+       x = "Site",
+       y = "Value") +
+  theme_minimal() +
+  ylim(0,10000)
+ individuallength <- t.test(TOTAL_NOTE_LENGTH ~ Site, data = individualnotelength) # T Test 
+```
+Proportion of Characters 
+```{r}
+typecharacters <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+    TOTAL_NOTE_LENGTH,
+    MANUAL_CNT,
+    TEMPLATE_CNT,
+    COPIED_CNT
+  FROM choa.doc_single
+  ") #pulls those 3 from the documentation
+)
+typecharacters <- typecharacters %>%
+  mutate_all(~replace(., is.na(.), 0))   #replaces NA values with 0 
+typecharacters1 <- typecharacters %>%
+  mutate(
+    MANUAL_PROP = MANUAL_CNT / TOTAL_NOTE_LENGTH,
+    TEMPLATE_PROP = TEMPLATE_CNT / TOTAL_NOTE_LENGTH,
+    COPIED_PROP = COPIED_CNT / TOTAL_NOTE_LENGTH
+  ) %>%
+select(MANUAL_PROP, TEMPLATE_PROP, COPIED_PROP)
+summary(typecharacters1)
+typecharacters.r <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+    TOTAL_NOTE_LENGTH,
+    MANUAL_CNT,
+    TEMPLATE_CNT,
+    COPIED_CNT
+  FROM urmc.doc_single
+  ") #pulls those 3 from the documentation
+)
+typecharacters.r <- typecharacters.r %>%
+  mutate_all(~replace(., is.na(.), 0))   #replaces NA values with 0 
+typecharacters1.r <- typecharacters.r %>%
+  mutate(
+    MANUAL_PROP = MANUAL_CNT / TOTAL_NOTE_LENGTH,
+    TEMPLATE_PROP = TEMPLATE_CNT / TOTAL_NOTE_LENGTH,
+    COPIED_PROP = COPIED_CNT / TOTAL_NOTE_LENGTH
+  ) %>%
+select(MANUAL_PROP, TEMPLATE_PROP, COPIED_PROP)
+typecharacters4 <- data.frame(
+    type = c("Manual", "Template", "Copied"),
+  proportion = c(.2534, .4575, .2891),
+  site = "CHOA"
+)
+typecharacters4.r <- data.frame(
+   type = c("Manual", "Template", "Copied"),
+  proportion = c(.330, .3446, .3224),
+  site = "URMC"
+)
+combinedtypecharacters <- rbind(typecharacters4, typecharacters4.r)
+
+
+
+ggplot(combinedtypecharacters, aes(x = site, y = proportion, fill = type)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Proportions by Category and Site", x = "Site", y = "Proportion") +
+  theme_minimal()
+#Chi Square Test Time sorry for the weird variables 
+pie <- data.frame(
+  type = c("Manual", "Template", "Copied"),
+  count = c(987239, 1782074, 1127289),
+  site = "CHOA"
+)
+cupcake <- data.frame(
+  type = c("Manual", "Template", "Copied"),
+  count = c(368193, 381070, 356491),
+  site = "URMC"
+)
+
+combined_data <- rbind(pie, cupcake)
+
+contingency_table <- xtabs(count ~ type + site, data = combined_data)
+
+chi_square_test <- chisq.test(contingency_table)
+```
+Type of notes 
+```{r}
+notetype <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+    IP_NOTE_TYPE
+  FROM choa.doc_single
+  ")
+)
+notetype <- notetype %>%
+    group_by(IP_NOTE_TYPE) %>%
+  summarize(count = n()) %>%
+    mutate(percentage = (count / sum(count)) * 100) %>%
+    mutate(percentage = round(percentage, 2)) %>%
+  arrange(desc(count))
+
+#thats alot of values. Instead of filtering it into just the top 20 i'm going to divide it into 12 categories based one content. I did this with the help of AI and also looked over it to make sure it looks good.  
+notecategories <- notetype %>%
+   mutate(category = case_when(
+    IP_NOTE_TYPE %in% c("Progress Notes", "Progress Ancillary", "SW Progress Note", 
+                    "Progress Nursing", "Progress Respiratory", "BMH Progress Note", 
+                    "Psychiatry Progress Note", "Pharmacy Progress", "CIRU Progress Notes",
+                    "ED/UC Procedure Note", "Code Status", "Consent Note for Aflac Patient", 
+                    "SW Discharge", "Result Encounter Note", "Interval H&P Note", 
+                    "Pre-Sedation/Anesthesia Screening Note", "ED Provider Progress Notes", "H&P",
+                    "NoShare Progress Note") ~ "Progress Notes (excluding Rehab)",
+
+IP_NOTE_TYPE %in% c("Rehab IP Progress/Treatment Notes", "CIRU Treatment Notes", 
+                    "Rehab IP Assessments", "CIRU Weekly", "Rehab OP Progress/Treatment", 
+                    "Rehab OP Eval", "Rehab OP DC Summary") ~ "Rehab Notes",
+
+IP_NOTE_TYPE %in% c("ED Notes", "ED Triage Notes", "ED Provider Notes", "ED Procedure Documentation", 
+                    "CPEP Notes", "ED Supplemental Provider Note") ~ "ED Notes",
+
+IP_NOTE_TYPE %in% c("Pharmacy Consult", "Pharmacy Progress", "Discharge Instr - Pharmacy", 
+                    "Antimicrobial Stewardship") ~ "Pharmacy Notes",
+
+IP_NOTE_TYPE %in% c("Discharge Summary", "Discharge Instructions", "Discharge Instr - Other Orders", 
+                    "Discharge Instr - Diet", "Discharge Instr - Activity", "Discharge Instr-Respiratory", 
+                    "Discharge Instr - Meds", "Discharge Instr - Radiology", "Discharge Instr - Lab", 
+                    "Discharge Instr - Appointments", "Discharge Instr - Other Info", "Discharge Instr- Radiology") ~ "Discharge Notes",
+
+IP_NOTE_TYPE %in% c("Procedures", "OR Op Note", "Brief Op Note", "Code Documentation", 
+                    "Rapid Response Documentation", "Pre-Sedation H&P", "ED Supplemental Provider Note", 
+                    "Confidential Note", "ClinNut DC Summary", "Management Note", "O&P LMN", 
+                    "Violent Restraint Evaluation", "OR PreOp", "Elopement Huddle Note", 
+                    "OR PostOp", "OR Anesthesia", "OR Surgeon", "Anesthesia Pre-procedure Eval", 
+                    "Seating & Mobility", "Transplant Discharge Summary", "OR Nursing") ~ "Procedures and Treatments",
+
+IP_NOTE_TYPE %in% c("Transfer Summary", "Progress Nursing", "Neurophysiology", 
+                    "Interdisciplinary", "SW Brief", "Sedation Record", "BMH Progress Note", 
+                    "Committee Review (TXP)", "Aflac Oncall Note", "O&P Clinical Record", 
+                    "SW Suspected Abuse/Neglect Assessment", "CIRU WEEFIM 0-3 yrs", "Transplant Evaluation", 
+                    "Caregiver Initiated Protocol (CIP)", "Psychiatry Progress Note", "Non Violent Restraint Evaluation", 
+                    "Antimicrobial Therapy Review", "ED Triage Notes", "Hemonc Clinic", "BMH Care Coordination Team Activity", 
+                    "Brief Suicide Safety Assessment", "Medical Summary", "AuD Eval", "BMH Specialist Assessment", 
+                    "DRP Discharge Note", "O&P Orthotic Cranial Evaluation", "DRP Treatment Note", 
+                    "Diagnostic Services Evaluation Report", "CIRU Pathway", "DRP Progress Note", 
+                    "BMH Specialist Follow Up", "Hemonc Clinic Note", "Interim Hospital Course Summary", 
+                    "Lactation Note", "Invasive Procedure Plan of Care", "Preop H&P", "Comprehensive Assessment", 
+                    "Sedation Documentation", "Continuity of Care", "Treatment Plan", "Coding Worksheet Procedural") ~ "Summaries and Documentation",
+
+IP_NOTE_TYPE %in% c("Consults", "SW High Risk", "Nursing Note", "SW Psychosocial Assessment", "Genetic Counseling", 
+                    "Significant Event", "Student Note", "Transition Care", "Integrative Therapies", 
+                    "First Provider Contact", "Downtime Event Note", "ACP (Advance Care Planning)", 
+                    "Communication Body", "CDI Query", "L&D Delivery Note", "Letter", "OB Triage Note", 
+                    "BH Treatment Plan", "SW Pyschosocial Assessment") ~ "Notes Related to Specific Departments or Conditions",
+
+IP_NOTE_TYPE %in% c("Initial Assessments", "Patient Instructions", "Transplant Listing Note", 
+                    "First Provider Contact", "Downtime Event Note", "ACP (Advance Care Planning)", 
+                    "Communication Body", "Pre-Procedure Instructions") ~ "Special Instructions and Protocols",
+
+IP_NOTE_TYPE %in% c("CIRU WEEFIM", "Research Note", "Rehab D/C Summaries", "Discharge Instr - Radiology", 
+                    "INTERIM OP NOTE", "30", "CDI Query", "L&D Delivery Note", "Letter", "OB Triage Note") ~ "Miscellaneous",
+
+    TRUE ~ "Miscellaneous"
+  ))
+
+#that should put them into categories
+summarized_notecategories <- notecategories %>%
+  group_by(category) %>% #groups it by the 12 categories and then summarizes it 
+  summarize(total_count = sum(count, na.rm = TRUE),
+            total_percentage = sum(percentage, na.rm = TRUE))
+notetype.r <- notetype.r %>%
+    group_by(IP_NOTE_TYPE) %>%
+  summarize(count = n()) %>%
+    mutate(percentage = (count / sum(count)) * 100) %>%
+    mutate(percentage = round(percentage, 2)) %>%
+  arrange(desc(count))
+#we're going to do the same thing as we did in the CHOA analysis and group it into the previous 12 categories 
+notecategories.r <- notetype.r %>%
+  mutate(category = case_when(
+     IP_NOTE_TYPE %in% c("Progress Notes", "Progress Ancillary", "Plan of Care","SW Progress Note", 
+                    "Progress Nursing", "Progress Respiratory", "BMH Progress Note", 
+                    "Psychiatry Progress Note", "Pharmacy Progress", "CIRU Progress Notes",
+                    "ED/UC Procedure Note", "Code Status", "Consent Note for Aflac Patient", 
+                    "SW Discharge", "Result Encounter Note", "Interval H&P Note", 
+                    "Pre-Sedation/Anesthesia Screening Note", "ED Provider Progress Notes", "H&P",
+                    "NoShare Progress Note") ~ "Progress Notes (excluding Rehab)",
+
+IP_NOTE_TYPE %in% c("Rehab IP Progress/Treatment Notes", "CIRU Treatment Notes", 
+                    "Rehab IP Assessments", "CIRU Weekly", "Rehab OP Progress/Treatment", 
+                    "Rehab OP Eval", "Rehab OP DC Summary") ~ "Rehab Notes",
+
+IP_NOTE_TYPE %in% c("ED Notes", "ED Triage Notes", "ED Provider Notes", "ED Procedure Documentation", 
+                    "CPEP Notes", "ED Supplemental Provider Note") ~ "ED Notes",
+
+IP_NOTE_TYPE %in% c("Pharmacy Consult", "Pharmacy Progress", "Discharge Instr - Pharmacy", 
+                    "Antimicrobial Stewardship") ~ "Pharmacy Notes",
+
+IP_NOTE_TYPE %in% c("Discharge Summary", "Discharge Instructions", "Discharge Instr - Other Orders", 
+                    "Discharge Instr - Diet", "Discharge Instr - Activity", "Discharge Instr-Respiratory", 
+                    "Discharge Instr - Meds", "Discharge Instr - Radiology", "Discharge Instr - Lab", 
+                    "Discharge Instr - Appointments", "Discharge Instr - Other Info", "Discharge Instr- Radiology") ~ "Discharge Notes",
+
+IP_NOTE_TYPE %in% c("Procedures", "OR Op Note", "Op note", "Brief Op Note", "Code Documentation", 
+                    "Rapid Response Documentation", "Pre-Sedation H&P", "ED Supplemental Provider Note", 
+                    "Confidential Note", "ClinNut DC Summary", "Management Note", "O&P LMN", 
+                    "Violent Restraint Evaluation", "OR PreOp", "Elopement Huddle Note", 
+                    "OR PostOp", "OR Anesthesia", "OR Surgeon", "Anesthesia Pre-procedure Eval", 
+                    "Seating & Mobility", "Transplant Discharge Summary", "OR Nursing") ~ "Procedures and Treatments",
+
+IP_NOTE_TYPE %in% c("Transfer Summary", "Progress Nursing", "Neurophysiology", 
+                    "Interdisciplinary", "SW Brief", "Sedation Record", "BMH Progress Note", 
+                    "Committee Review (TXP)", "Aflac Oncall Note", "O&P Clinical Record", 
+                    "SW Suspected Abuse/Neglect Assessment", "CIRU WEEFIM 0-3 yrs", "Transplant Evaluation", 
+                    "Caregiver Initiated Protocol (CIP)", "Psychiatry Progress Note", "Non Violent Restraint Evaluation", 
+                    "Antimicrobial Therapy Review", "ED Triage Notes", "Hemonc Clinic", "BMH Care Coordination Team Activity", 
+                    "Brief Suicide Safety Assessment", "Medical Summary", "AuD Eval", "BMH Specialist Assessment", 
+                    "DRP Discharge Note", "O&P Orthotic Cranial Evaluation", "DRP Treatment Note", 
+                    "Diagnostic Services Evaluation Report", "CIRU Pathway", "DRP Progress Note", 
+                    "BMH Specialist Follow Up", "Hemonc Clinic Note", "Interim Hospital Course Summary", 
+                    "Lactation Note", "Invasive Procedure Plan of Care", "Preop H&P", "Comprehensive Assessment", 
+                    "Sedation Documentation", "Continuity of Care", "Treatment Plan", "Coding Worksheet Procedural") ~ "Summaries and Documentation",
+
+IP_NOTE_TYPE %in% c("Consults", "SW High Risk", "Nursing Note", "SW Psychosocial Assessment", "Genetic Counseling", 
+                    "Significant Event", "Student Note", "Interdisciplinary Rounds",  "Transition Care", "Integrative Therapies", 
+                    "First Provider Contact", "Downtime Event Note", "ACP (Advance Care Planning)", 
+                    "Communication Body", "CDI Query", "L&D Delivery Note", "Letter", "OB Triage Note", 
+                    "BH Treatment Plan", "SW Pyschosocial Assessment") ~ "Notes Related to Specific Departments or Conditions",
+
+IP_NOTE_TYPE %in% c("Initial Assessments", "Patient Instructions", "Transplant Listing Note", 
+                    "First Provider Contact", "Downtime Event Note", "ACP (Advance Care Planning)", 
+                    "Communication Body", "Pre-Procedure Instructions") ~ "Special Instructions and Protocols",
+
+IP_NOTE_TYPE %in% c("CIRU WEEFIM", "Research Note", "Rehab D/C Summaries", "Discharge Instr - Radiology", 
+                    "INTERIM OP NOTE", "30", "CDI Query", "L&D Delivery Note", "Letter", "OB Triage Note") ~ "Miscellaneous",
+
+    TRUE ~ "Miscellaneous"
+  ))
+
+summarized_notecategories.r <- notecategories.r %>%
+  group_by(category) %>%
+  summarize(total_count = sum(count, na.rm = TRUE),
+            total_percentage = sum(percentage, na.rm = TRUE))
+summarized_notecategories.r <- summarized_notecategories.r %>%
+mutate(Site = "URMC") 
+summarized_notecategories <- summarized_notecategories %>%
+mutate (Site = "CHOA")
+combinednotetypecategories <- rbind(summarized_notecategories, summarized_notecategories.r)
+contingency_tabletypex <- xtabs(total_count ~ category + Site, data = combinednotetypecategories)
+chi_square_testnotetype <- chisq.test(contingency_tabletypex)
+print(chi_square_testnotetype)
+```
+Smart Note Name and Comment  
+```{r}
+nameandcomment <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+    NAME,
+    COMMENT,
+    USER_SYSTEM
+  FROM choa.note_smart_use
+  ")
+)
+nameandcomment <- nameandcomment %>%
+    group_by(NAME) %>%
+  summarize(count = n()) %>%
+  mutate(percentage = (count / sum(count)) * 100) %>%
+    mutate(percentage = round(percentage, 2)) %>%
+  arrange(desc(count))
+#thats alot of values i'm just going to limit to the top 200 values and then make it into categories as we did before 
+threshold <- .11
+nameandcomment <- nameandcomment %>%
+  filter(percentage > threshold) 
+write.csv(nameandcomment, file = "aaronrodgers.csv", row.names = FALSE)
+
+
+#Now going to do the same thing we did for type of comment. 
+nameandcomment1 <- nameandcomment %>%
+  mutate(Category = case_when(
+    NAME %in% c("NAME", "BDAY", "MRN", "FNAME", 
+                "SEX", "AGE", "AGEPEDS") ~ "Identification & Demographics",
+    
+    NAME %in% c("HARIP", "RB", "ADMITDTTM", "ATTPROV", "REFPROV", "ADMPROV", "ADMITDT", "PCP", "ED PHYSICIANS", 
+                "CTS SURGEONS  (user owned)") ~ "Clinical Encounter Details",
+    
+    NAME %in% c("CHOA_IP_ME2", "PROBR", "CHOA_IP_HPROBLIST", "CHOA_IP_HPROBL", "PMH_NC", "PSH_NC", 
+                "CHIEF COMPLAINT", "PPROB", "PROBL", "EDPMH", "ED HISTORY - PSH W HISTORY REVIEWED TEXT", 
+                "ED HISTORY REVIEW", "FAMHX_NC", "EDCUSTHX", "EDFAMHX", "HISTORY-BIRTH", "CHOP_IP_PROB", "YES/NO",
+                "ALLERGIES - TABLE FORMAT", "ALLERGIES - SINGLE LINE FORMAT") ~ "Medical History & Documentation",
+    
+    NAME %in% c("FLOW", "VS", "SBPMAX", "CHOA_IP_FLOWSTAT", "CHOA_IP_FLOW", "DBPMAX", "TMAX", "IPVITALS", "ROOMBED", "V") ~ "Vitals & Measurements",
+    
+    NAME %in% c("LABRSLT168HRS", "LABRSLT72", "LABRSLT24HRS", "RAD RESULTS 1 DAY", "AFLAC RAD RESULTS 7 DAY", 
+                "24 HR LABS", "WFA", "SFA", "ED ORDER INTERPRETATIONS", "LABRCNT_SRC", "RESULTS - THIS VISIT ONLY") ~ "Laboratory & Diagnostic Results",
+    
+    NAME %in% c("CMEDLIST", "CHOA IP DISCHARGE MED LIST FOR NOTES", "MEDICATIONS - CURRENT, LISTED CONTINUOUSLY", 
+                "MEDICATIONS - CURRENT, TABLE", "CMEDNF", "PCPPH", "CHOA ED HOME MEDS") ~ "Medications & Treatments",
+    
+    NAME %in% c("IOBRIEF", "FLOW24", "REHAB GENERAL NOTE", "GIWEIGHTSLAST7 DAYS", "REHAB HSD ACUTE CARE Interpreter use", 
+                "REHAB GOALS MET NOT MET LIST", "REHAB CAREGIVERS", "REHAB ACUTE PATH EPISODES OF CARE", 
+                "HSD REHAB ACUTE PLAN", "REHAB INPATIENT OUTPATIENT", "REHAB ACUTE CARE APPROPRIATE PAIN SCALE", 
+                "REHAB PAIN SCALE", "REHAB PT/OT SERVICE PERFORMED (HSD)", "REHAB HOME EXERCISE PROG REVIEWED YES OR NO", 
+                "Rehab Total Provided Units", "FLOW") ~ "Input/Output & Nursing Care",
+    
+    NAME %in% c("TD", "NOW", "CURHOSPDAY", "TODAY", "TD_NR") ~ "Scheduling & Time Management",
+    
+    NAME %in% c("LPPLINK", "DBLINK", "HCFA") ~ "Access & Links",
+    
+    NAME %in% c("DISCHARGE PROCEDURES", "PATIENT CARE TEAM", "CASE MANAGEMENT DISCHARGE PLANNING", 
+                "CHILD LIFE NOTE", "SOCIAL WORK PROGRESS NOTE", "REHAB ACUTE CARE PAIN RATING FOR TX NOTE", 
+                "REHAB DISCIPLINE", "CHILD LIFE VARIANCE", "CHILD LIFE OUTCOME", "PICU INDICATION FOR REMAINING IN PICU", 
+                "PICU EG RESIDENT H&P", "SIG", "MINUTES OR BEEN AT BEDSIDE", "CHILD LIFE OUTCOMES", 
+                "PICU EG TRANSFER/DISCHARGE/DEATH SUMMARY", "ASAP ED DIFFERENTIAL DX", 
+                "ED NOTEWRITER TEMPLATE NO CONFIDENTIAL REMINDER", "ED ASAP AGREE OR DISAGREE", 
+                "REHAB TREATMENT LOCATIONS", "CHILD LIFE INTERVENTIONS") ~ "Documentation & Reporting",
+    
+    NAME %in% c("IMMREG", "VTE Risk Assessment", "VTE PLAN") ~ "Risk Assessments & Special Registers",
+    
+    TRUE ~ "Uncategorized"
+  ))
+
+nameandcomment2 <- nameandcomment1 %>%
+  group_by(Category) %>%
+  summarize(total_count = sum(count, na.rm = TRUE),
+            total_percentage = sum(percentage, na.rm = TRUE))
+nameandcomment.r <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+    NAME,
+    COMMENT
+  FROM urmc.note_smart_use
+  ")
+) #givesjustthat
+nameandcomment.r <- nameandcomment.r %>%
+    group_by(NAME) %>%
+  summarize(count = n()) %>%
+  mutate(percentage = (count / sum(count)) * 100) %>%
+    mutate(percentage = round(percentage, 2)) %>%
+  arrange(desc(count))
+#thats alot of values i'm just going to limit to the top 25 values
+threshold <- .11
+nameandcomment.r <- nameandcomment.r %>%
+  filter(percentage > threshold) 
+smartnotecategories.r <- nameandcomment.r %>%
+  mutate(Category = case_when(
+    NAME %in% c("ME", "NAME", "SEX LGBT", "FNAME", "MRN", "BDAY", "AGEPEDS", "OPHNAMEPREFERREDFULL") ~ "Identification & Demographics",
+    
+    NAME %in% c("NOW", "ADMITDT", "ROUNDING REPORT LENGTH OF STAY", "IP LENGTH OF STAY", "ADMITDTTM", "PICUADMISSION", 
+                "PICU BILLABLES", "PICUATTBILL", "PICU EANDM CODES", "EVALUATION AND MANAGEMENT ATTESTATION", 
+                "URMC IP DC SUM ATT CON", "OT ALL NOTES") ~ "Clinical Encounter Details",
+    
+    NAME %in% c("PROB", "HISTORY - PAST MEDICAL HISTORY", "HISTORY - FAMILY", "HISTORY - PAST SURGICAL HISTORY", 
+                "PROBLEXURMCCLINDOC", "SOCHX", "CHIEF COMPLAINT", "HISTORY - PEDIATRIC", "PROBL WITH OVERVIEW NOTES", 
+                "PROBLEXURMCCLINDOCDC") ~ "Medical History & Documentation",
+    
+    NAME %in% c("AGE", "TMAX", "VSRANGES", "VITALSRANGE", "FLOWWDATETIME", "V", "VS", "VENT SETTINGS", "WEIGHT CHANGE", 
+                "IPVITALS", "LASTHT", "LASTHC", "LAST4WEIGHTS", "BIRTHWEIGHTCHANGE", "FLOW", "AN LAST PACU VITALS", 
+                "ANE POST-OP VITALS") ~ "Vitals & Measurements",
+    
+    NAME %in% c("LAST LAB INPATIENT", "LASTLAB", "LABRCNT", "LABREVIEW", "LAB RECENT IP 48HR", "RESULAST", "RESUFAST", 
+                "RESULTRCNT - IP RECENT RESULTS", "BRIEFLAB") ~ "Laboratory & Diagnostic Results",
+    
+    NAME %in% c("MEDSSCHEDULED", "MEDSINFUSIONS", "MEDSPRN", "MEDICATIONS - PRIOR TO ADMISSION", "CMEDBRIEF") ~ "Medications & Treatments",
+    
+    NAME %in% c("IOLAST3SHIFTS", "IOBRIEF", "IOTHISSHIFT", "FLOW24CMT", "I&O YESTERDAY") ~ "Input/Output & Nursing Care",
+    
+    NAME %in% c("TD", "TODAYDATE", "TIME; INTERVALS (QUARTER HR TO 2H)", "DAY OF LIFE") ~ "Scheduling & Time Management",
+    
+    NAME %in% c("DBLINK", "DBLINKWGTLBGM") ~ "Access & Links",
+    
+    NAME %in% c("IMM", "ALLERGIES - TABLE FORMAT") ~ "Risk Assessments & Special Registers",
+    
+    NAME %in% c("IP FLOWSHEET NOTE DATA", "GENERAL INTERIM SUMMARY URMC", "RT WEEKLY SUMMARY NOTE URMC", 
+                "DSCHRGSUMRY_HOSPCOURSE_BEGIN", "INITIAL/REASSESSMENT") ~ "Documentation & Reporting",
+    
+    TRUE ~ "Uncategorized"  # Default category for unassigned items
+  ))
+
+summarized_smartnotecategories.r <- smartnotecategories.r %>%
+  group_by(Category) %>%
+  summarize(total_count = sum(count, na.rm = TRUE),
+            total_percentage = sum(percentage, na.rm = TRUE))
+nameandcomment2 <- nameandcomment2 %>%
+mutate(Site = "CHOA")
+summarized_smartnotecategories.r <- summarized_smartnotecategories.r %>%
+mutate(Site= "URMC")
+combinednameofcomment <- rbind(nameandcomment2, summarized_smartnotecategories.r)
+#For our graph we're going to do the same type of graph that we made before 
+combinednameofcomment <- combinednameofcomment%>%
+group_by(Site) %>%
+mutate(total_percentage = replace_na(total_percentage, 0)) #ensures that if categories aren't mentioned they'll become 0 (nothing in thsi case )
+combinednameofcomment <- combinednameofcomment %>%
+    filter(!Category %in% c("Uncategorized"))
+
+ggplot(combinednameofcomment, aes(x = total_percentage, y = Category, group = Category, color = Site)) +
+  geom_point(size = 3) +
+  geom_line(aes(group = Category)) +
+  theme_minimal() +
+  labs(x = "Total Percentage", y = "Category", title = "Connected Dot Plot by Site")
+combinedsmartnametable <- xtabs(total_count ~ Category + Site, data = combinednameofcomment)
+chi_squared_test_smartnametable <- chisq.test(combinedsmartnametable)
+print(chi_squared_test_smartnametable)
+```
+Smart Notes per note 
+```{r}
+howmanysmartnotes <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  NOTE_ID,
+  SMART_ID
+  FROM choa.note_smart_use
+  ")
+)
+howmanysmartnotes2 <- howmanysmartnotes %>%
+group_by(NOTE_ID) %>%
+  summarise(smart_note_count = n())
+summary(howmanysmartnotes2)
+howmanysmartnotes.r <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  NOTE_ID,
+  SMART_ID
+  FROM urmc.note_smart_use
+  ")
+)
+howmanysmartnotes2.r <- howmanysmartnotes.r %>%
+group_by(NOTE_ID) %>%
+  summarise(smart_note_count = n())
+summary(howmanysmartnotes2.r)
+howmanysmartnotes2.5 <- howmanysmartnotes2 %>%
+  mutate(Site = "CHOA") %>%
+select(-NOTE_ID)
+howmanysmartnotes2.5.r <- howmanysmartnotes2.r %>%
+mutate(Site= "URMC") %>%
+  select(-NOTE_ID)
+combinedhowmanysmartnotes <- rbind(howmanysmartnotes2.5, howmanysmartnotes2.5.r)
+ggplot(combinedhowmanysmartnotes, aes(x = Site, y = smart_note_count, fill = Site)) +
+  geom_boxplot() +
+  labs(title = "Box and Whisker Plot for Number of SmartNotes used By site ",
+       x = "Site",
+       y = "Value") +
+  theme_minimal() +
+  ylim(0,40)
+summary(combinedhowmanysmartnotes$smart_note_count)
+ggplot(combinedhowmanysmartnotes, aes(x = smart_note_count, fill = Site)) +
+  geom_histogram(aes(y = ..density..), position = "identity", alpha = 0.5, binwidth = 5) +
+  labs(title = "Histogram for The Two Sites (Proportions)",
+       x = "Smart Note Count",
+       y = "Density (Proportion)") +
+  theme_minimal() + 
+  xlim(0, 80)
+#Time for the t test
+t.test(smart_note_count ~ Site, data = combinedhowmanysmartnotes)
+```
+Now to find the type of providers 
+```{r}
+providers.r <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  PROV_ID,
+  TYPE_GROUP
+  FROM urmc.provider
+  ")
+)
+providers.r <- providers.r %>% distinct(PROV_ID, .keep_all = TRUE) #something that I noticed was that there were some repeat values so this fixes that. 
+smartnoteproviders2.r <- left_join(smartnoteproviders.r, providers.r, by = "PROV_ID")
+
+
+#so something that I realized is that some providers could have written notes multiple times. This could result in a difference in data but i'm not going to filter it out 
+smartnoteproviders2.5.r <- smartnoteproviders2.r %>%
+  group_by(TYPE_GROUP) %>%
+  summarise(count = n()) %>%
+  arrange(desc(count)) %>%
+  mutate(percentage = (count / sum(count)) * 100) %>%
+  mutate(percentage = round(percentage, 2)) %>%
+  filter(TYPE_GROUP != "NA")
+providers <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  PROV_ID,
+  TYPE_GROUP
+  FROM choa.provider
+  ")
+)
+testproviders <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+ TYPE,
+ TYPE_GROUP
+  FROM urmc.provider
+  ")
+)
+testproviders_filtered <- testproviders %>%
+  filter(TYPE_GROUP == "Provider") %>%
+  group_by(TYPE) %>%
+  summarise(count = n()) %>%
+  mutate(percent = count / sum(count) * 100)
+```
+Now time for some hospital demographics 
+Sex
+```{r}
+sexCHOA <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    SEX
+  FROM choa.icu_admission
+  "
+)
+sexCHOA <- sexCHOA %>%
+  mutate(Site = "CHOA")
+sexURMC <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    SEX
+  FROM urmc.icu_admission
+  "
+)
+sexURMC <- sexURMC %>%
+  mutate(Site = "URMC")
+sex <- rbind(sexCHOA, sexURMC)
+table_sex_hosp <- table(sex$SEX, sex$Site)
+chisq.test(table_sex_hosp)
+```
+Race
+```{r}
+raceCHOA <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    RACE_LIST
+  FROM choa.icu_admission
+  "
+)
+raceCHOA <- raceCHOA %>%
+  mutate(Site = "CHOA")
+raceCCHOA <- raceCHOA %>%
+  count(RACE_LIST) %>%
+  mutate(percent = round(n / sum(n) * 100, 1)) %>%
+  arrange(desc(percent))
+raceURMC <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    RACE_LIST
+  FROM urmc.icu_admission
+  "
+)
+raceURMC <- raceURMC %>%
+  mutate(Site = "URMC")
+raceCURMC <- raceURMC %>%
+  count(RACE_LIST) %>%
+  mutate(percent = round(n / sum(n) * 100, 1)) %>%
+  arrange(desc(percent))
+race <- rbind(raceCHOA, raceURMC)
+table_race_hosp <- table(race$RACE_LIST, race$Site)
+chisq.test(table_race_hosp)
+```
+Age
+```{r}
+ageCHOA <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    AGE_HOSP_ADMIT
+  FROM choa.icu_admission
+  "
+)
+ageCHOA <- ageCHOA %>%
+  mutate(
+    age_years_rounded = round(AGE_HOSP_ADMIT / 365.25),
+    age_group = case_when(
+      age_years_rounded <= 1 ~ "Baby",
+      age_years_rounded <= 3 ~ "Toddler",
+      age_years_rounded <= 6 ~ "Young Kid",
+      age_years_rounded <= 12 ~ "Old Kid",
+      age_years_rounded <= 18 ~ "Teenager",
+      TRUE ~ "Adult"
+    )
+  )
+ageURMC$AGE_HOSP_ADMIT <- ageURMC$AGE_HOSP_ADMIT / 365.25
+ageURMC$AGE_HOSP_ADMIT <- round(ageURMC$AGE_HOSP_ADMIT)
+ageURMC <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    AGE_HOSP_ADMIT
+  FROM urmc.icu_admission
+  "
+)
+ageURMC <- ageURMC %>%
+  mutate(
+    age_years_rounded = round(AGE_HOSP_ADMIT / 365.25),
+    age_group = case_when(
+      age_years_rounded <= 1 ~ "Baby",
+      age_years_rounded <= 3 ~ "Toddler",
+      age_years_rounded <= 6 ~ "Young Kid",
+      age_years_rounded <= 12 ~ "Old Kid",
+      age_years_rounded <= 18 ~ "Teenager",
+      TRUE ~ "Adult"
+    )
+  )
+
+ageURMC <- ageURMC %>%
+  mutate(Site = "URMC")
+ageCHOA <- ageCHOA %>%
+  mutate(Site = "CHOA")
+
+age <- rbind(ageCHOA, ageURMC)
+table_age_hosp <- table(age$age_group, age$Site)
+chisq.test(table_age_hosp)
+```
+Length of Stay 
+```{r}
+timeURMC <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    ICU_ADMIT_TS,
+    ICU_DC_TS
+  FROM urmc.icu_admission
+  "
+)
+timeURMC <- timeURMC %>%
+  mutate(
+    icu_stay_seconds = ICU_DC_TS - ICU_ADMIT_TS,
+    icu_stay_hours = icu_stay_seconds / 3600,
+    icu_stay_days = icu_stay_seconds / (3600 * 24)
+  )
+sum(timeURMC$icu_stay_days)
+summary(timeURMC$icu_stay_days)
+timeURMC <- timeURMC %>%
+  mutate(Site = "URMC")
+summary(timeURMC$icu_stay_days)
+timeCHOA <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    ICU_ADMIT_TS,
+    ICU_DC_TS
+  FROM choa.icu_admission
+  "
+)
+timeCHOA <- timeCHOA %>%
+  mutate(
+    icu_stay_seconds = ICU_DC_TS - ICU_ADMIT_TS,
+    icu_stay_hours = icu_stay_seconds / 3600,
+    icu_stay_days = icu_stay_seconds / (3600 * 24)
+  )
+sum(timeCHOA$icu_stay_days)
+timeCHOA <- timeCHOA %>%
+  mutate(Site = "CHOA")
+summary(timeCHOA$icu_stay_days)
+time <- rbind(timeCHOA, timeURMC)
+anova_result <- aov(icu_stay_days ~ Site, data = time)
+summary(anova_result)
+```
+Med surge vS cardiac
+```{r}
+cardiacCHOA <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    ICU_TYPE
+  FROM choa.icu_admission
+  "
+)
+cardiacCHOA <- cardiacCHOA %>%
+   count(ICU_TYPE) %>%
+  mutate(percent = round(n / sum(n) * 100, 1)) %>%
+  arrange(desc(percent))
+cardiacURMC <- DBI::dbGetQuery(
+  con,
+  "
+  SELECT 
+    ICU_TYPE
+  FROM urmc.icu_admission
+  "
+)
+cardiacURMC <- cardiacURMC %>%
+   count(ICU_TYPE) %>%
+  mutate(percent = round(n / sum(n) * 100, 1)) %>%
+  arrange(desc(percent))
+Cardiac <- rbind(cardiacCHOA, cardiacURMC)
+```
+Now for ordersets might be a tad more messy 
+```{r}
+---
+title: "General"
+output: html_document
+date: '2024-08-20'
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+Now we're going to define general for Rochester and CHOA and get the providers in 
+```{r}
+ordersetproviders <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  PROV_ID
+  FROM urmc.orders
+  ")
+)
+ordersetproviders <- ordersetproviders %>%
+  filter(!is.na(PROV_ID) & PROV_ID != "") #there were some blank rows so i just had to take them out 
+#while looking at the providers data in number I noticed there were alot of provider types so i decided just to use type_group to simplify things 
+providers <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  PROV_ID,
+  TYPE
+  FROM urmc.provider
+  ")
+)
+
+providers <- providers %>% distinct(PROV_ID, .keep_all = TRUE)
+ordersetproviders2 <- left_join(ordersetproviders, providers, by = "PROV_ID")
+ordersetproviders2.5 <- ordersetproviders2 %>%
+  group_by(TYPE) %>%
+  summarise(count = n())
+
+#something that I noticed was that there were some repeat values so this fixes that. 
+```
+
+```{r}
+DBI::dbIsValid(con)
+
+testCHPA <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  
+*
+  FROM choa.orders
+  LIMIT 50
+  ")
+)
+generalCHOA <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+  
+HID,
+MED_ID,
+ORDER_TYPE,
+TEXT,
+    PLACED_TS,
+    ORDERSET_ID,
+  FROM choa.orders
+  ")
+)
+generalCHOA$ORDERSET_ID[generalCHOA$ORDERSET_ID == ""] <- NA
+generalCHOA$ORDERSET_ID[generalCHOA$ORDERSET_ID == " "] <- NA
+generalCHOA <- generalCHOA%>%
+  mutate(has_order = if_else(is.na(ORDERSET_ID), "No Orderset", "Orderset")) %>%
+  mutate(Site = "CHOA")
+library(dplyr)
+generalCHOA <- generalCHOA %>%
+  mutate(
+    admission_group = if_else(
+      PLACED_TS < 4 * 3600,
+      "Admission",
+      "Non-Admission"
+    )
+  )
+
+generalurmc <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+HID,
+MED_ID,
+ORDER_TYPE,
+TEXT,
+PROV_ID,
+    PLACED_TS,
+    ORDERSET_ID,
+  FROM urmc.orders
+  ")
+)
+generalurmc$ORDERSET_ID[generalurmc$ORDERSET_ID == ""] <- NA
+generalurmc$ORDERSET_ID[generalurmc$ORDERSET_ID == " "] <- NA
+generalurmc <- generalurmc%>%
+  mutate(has_order = if_else(is.na(ORDERSET_ID), "No Orderset", "Orderset")) %>%
+  mutate(Site = "URMC")
+```
+First we're going to find the orderset percentages
+```{r}
+ordersetCHOA <- generalCHOA %>%
+  select(has_order, Site)
+ordersetCHOAstats <- ordersetCHOA%>%
+  group_by(has_order) %>%
+  summarize(count = n()) %>%  
+  mutate(percentage = (count / sum(count)) * 100)
+ordersetCHOAstats <- ordersetCHOAstats%>%
+  mutate (Site = "CHOA")
+ordersetURMC <- generalurmc %>%
+select(has_order, Site)
+ordersetURMCstats <- ordersetURMC %>%
+  group_by(has_order) %>%
+  summarize(count = n()) %>%  
+  mutate(percentage = (count / sum(count)) * 100)
+ordersetURMCstats <- ordersetURMCstats %>%
+  mutate(Site = "URMC")
+orderset <- rbind(ordersetURMCstats, ordersetCHOAstats) 
+
+
+ggplot(orderset, aes(x = Site, y = percentage, fill = has_order)) +
+  geom_bar(stat = "identity", position = position_dodge()) +
+  labs(title = "Percentage of Order Sets by Site",
+       y = "Percentage", x = "Site") +
+  theme_minimal() +
+  scale_y_continuous(labels = scales::percent_format(scale = 1))
+```
+Now we're going to find the most common ordersets
+```{r}
+choaordersets <- generalCHOA %>%
+   filter(!is.na(ORDERSET_ID)) %>%
+  select(ORDERSET_ID)%>%
+  count(ORDERSET_ID)
+
+choaordersetsdatabase <-DBI::dbGetQuery(
+  con,
+  paste0("
+    SELECT 
+      ORDERSET_ID,
+      PRL_NAME
+    FROM 
+      choa.ordersets
+  ")
+)
+choaordersetsdatabase <- choaordersetsdatabase %>%
+  distinct(ORDERSET_ID, PRL_NAME)
+choaordersets <- choaordersets %>%
+  left_join(choaordersetsdatabase, by = "ORDERSET_ID")
+choaordersets <- choaordersets %>%
+  select(n, PRL_NAME) %>%
+  mutate(total_percentage = n / sum(n) * 100)%>%
+  rename(Ordersetname = PRL_NAME) %>%
+  arrange(desc(total_percentage)) %>%
+  mutate(Site = "CHOA") %>%
+filter(total_percentage > 1)
+choaordersets <- choaordersets %>%
+  mutate(Admission_Type = case_when(
+    Ordersetname %in% c("PICU GENERAL ADMISSION - SR", "PICU GENERAL ADMISSION - EG", "CICU CTS/CARDIOLOGY ADMISSION") ~ "General Admission",
+    Ordersetname %in% c("CICU CT SURGERY POST OP", "CICU CARDIOTHORACIC SURGERY POST OP", "CICU CT SURGERY NEONATAL POST OP ORDERS (DOL <30 DAYS)") ~ "Post-Operative Care",
+    Ordersetname %in% c("IP DIABETIC KETOACIDOSIS (DKA) GUIDELINE ORDER SET", "PICU STATUS ASTHMATICUS ADMISSION") ~ "Condition-Specific Admission",
+    Ordersetname %in% c("BB BLOOD ADMINISTRATION", "BB BLOOD PRODUCT AND BLOOD ADMINISTRATION") ~ "Blood Administration",
+    Ordersetname %in% c("CICU TRANSFER ORDERS") ~ "Transfer Orders",
+    Ordersetname %in% c("PICU ANALGO-SEDATION GUIDELINE") ~ "Sedation and Analgesia Guidelines",
+    TRUE ~ "Other"  # To catch any unmatched orders
+))
+choaordersets <- choaordersets %>%
+  group_by(Admission_Type) %>%
+  summarise(total_n = sum(n, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100)
+
+choaordersets <- choaordersets %>%
+  mutate(Site = "CHOA")
+```
+Now we're going to do it for Rochester
+```{r}
+urmcordersets <- generalurmc %>%
+   filter(!is.na(ORDERSET_ID)) %>%
+  select(ORDERSET_ID)%>%
+  count(ORDERSET_ID)
+
+urmsordersetdatabase <-DBI::dbGetQuery(
+  con,
+  paste0("
+    SELECT 
+      ORDERSET_ID,
+      PRL_NAME
+    FROM 
+      urmc.ordersets
+  ")
+)
+urmsordersetdatabase <- urmsordersetdatabase %>%
+  distinct(ORDERSET_ID, PRL_NAME)
+urmcordersets <- urmcordersets %>%
+  left_join(urmsordersetdatabase, by = "ORDERSET_ID")
+urmcordersets <- urmcordersets %>%
+  select(n, PRL_NAME) %>%
+  mutate(total_percentage = n / sum(n) * 100)%>%
+  rename(Ordersetname = PRL_NAME) %>%
+  arrange(desc(total_percentage)) %>%
+  mutate(Site = "CHOA") %>%
+filter(total_percentage > 1)
+urmcordersets <- urmcordersets %>%
+  mutate(Admission_Type = case_when(
+    Ordersetname %in% c(
+      "IP PED SMH PICU POST CARDIAC SURGERY",  # Added here
+      "IP PED SMH ORTHO SPINE FUSION POSTOP",
+      "IP PED SMH PICU POST CARDIAC  SURGERY",
+      "IP NSURG POSTOP CRANIOTOMY", 
+      "IP ENT SMH TONSILLECTOMY / ADNOIDECTOMY"
+    ) ~ "Post-Operative Care",
+
+    Ordersetname %in% c(
+      "IP PED PICU ADMISSION", 
+      "IP PED SMH ICU ADMISSION", 
+      "IP PED PCCC ADMISSION", 
+      "IP PED SMH GENERAL ADMISSION"
+    ) ~ "General PICU Admission",
+
+    Ordersetname %in% c(
+      "IP PED SMH DKA ADMISSION", 
+      "IP PED PICU FEVER"
+    ) ~ "Condition-Specific Admission",
+
+    Ordersetname %in% c(
+      "IP PED BLOOD ADMINISTRATION", 
+      "IP ADULT GEN BLOOD ADMINISTRATION"
+    ) ~ "Blood Administration",
+
+    Ordersetname %in% c(
+      "URMC PEDIATRIC CRITICAL CARE TITRATABLE SEDATION, ANALGESIA, AND NEUROMUSCULAR BLOCKADE"
+    ) ~ "Sedation and Analgesia Guidelines",
+
+    Ordersetname %in% c(
+      "IP SMH PED < 5 YEARS PICC LINE PLACEMENT & CARE", 
+      "URMC PED ECMO ORDER SET"
+    ) ~ "Special Procedures",
+
+    Ordersetname %in% c(
+      "IP AN PACU PEDS"
+    ) ~ "Surgical Recovery",
+
+    TRUE ~ "Other"  # To catch any unmatched orders
+))
+
+urmcordersets <- urmcordersets %>%
+  group_by(Admission_Type) %>%
+  summarise(total_n = sum(n, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100) %>%
+  mutate(Site = "URMC")
+urmcordersets <- urmcordersets%>%
+  mutate(Admission_Type = recode(Admission_Type,
+                                 "General PICU Admission" = "General Admission"))
+```
+Now we're going to combine it 
+```{r}
+ordersets <- rbind(urmcordersets, choaordersets) 
+ggplot(ordersets, aes(x = Site, y = percentage, fill = Admission_Type)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") 
+```
+Now we're going to find the order type for CHOA
+```{r}
+ordertypeCHOA <- generalCHOA %>%
+  group_by(ORDER_TYPE) %>%
+ summarize(count = n()) %>%  
+  mutate(percentage = (count / sum(count)) * 100,
+         Site = "CHOA") %>%
+  filter(percentage > 5)
+```
+Now for Rochester
+```{r}
+ordertypeURMC <- generalurmc %>%
+  group_by(ORDER_TYPE) %>%
+ summarize(count = n()) %>%  
+  mutate(percentage = (count / sum(count)) * 100,
+         Site = "URMC") %>%
+  filter(percentage > 5) %>%
+  mutate(ORDER_TYPE = recode(ORDER_TYPE,
+                             "Respiratory Care" = "Respiratory"))
+```
+Now we're going to combine them 
+```{r}
+library(ggplot2)
+        ordertype <- rbind(ordertypeCHOA, ordertypeURMC)
+ggplot(ordertype, aes(x = Site, y = percentage, fill = ORDER_TYPE)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") 
+```
+Now we're going to do it with order vs non orderset specific 
+```{r}
+ordertypeorderURMC <- generalurmc %>%
+  group_by(ORDER_TYPE, has_order) %>%
+  summarize(count = n()) %>%
+  ungroup() %>%  # Ungroup to avoid issues when calculating percentages
+  group_by(has_order) %>%  # Group by has_order to calculate percentages within each group
+  mutate(percentage = (count / sum(count)) * 100,
+         Site = "URMC") %>%
+  ungroup() %>%  # Ungroup before filtering or mutating again
+  filter(percentage > 5) %>%
+  mutate(ORDER_TYPE = recode(ORDER_TYPE,
+                             "Respiratory Care" = "Respiratory"))
+```
+Now we're going to do it for CHOA
+```{r}
+ordertypeorderCHOA <- generalCHOA %>%
+  group_by(ORDER_TYPE, has_order) %>%
+  summarize(count = n()) %>%
+  ungroup() %>%  # Ungroup to avoid issues when calculating percentages
+  group_by(has_order) %>%  # Group by has_order to calculate percentages within each group
+  mutate(percentage = (count / sum(count)) * 100,
+         Site = "CHOA") %>%
+  ungroup() %>%  # Ungroup before filtering or mutating again
+  filter(percentage > 5)
+```
+Now we're going to combine it 
+```{r}
+ordertypeorder <- rbind(ordertypeorderCHOA, ordertypeorderURMC)
+ggplot(ordertypeorder, aes(x = has_order, y = percentage, fill = ORDER_TYPE)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") +
+    facet_wrap(~ Site)  
+```
+Now we're going to flip it 
+```{r}
+ggplot(ordertypeorder, aes(x = ORDER_TYPE, y = percentage, fill = has_order)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") +
+    facet_wrap(~ Site) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))  # Rotates the text labels
+
+```
+Time to break it down first Nursing
+```{r}
+NursingCHOAgeneral <- generalCHOA %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID) %>%
+  filter(ORDER_TYPE == "Nursing") %>%
+  group_by(TEXT) %>%
+  summarize(count = n()) %>%
+filter(count > 3000)
+NursingCHOAgeneral <- NursingCHOAgeneral %>%
+   mutate(category = case_when(
+    TEXT %in% c("Blood Pressure On 4 Extremities", "Cardiac Monitoring", 
+                "Neuro Assessment", "Vital Signs", "Weigh", "Total Fluids",
+                "Discontinue Art Line", "Discontinue Line", 
+                "Discontinue Lines and Tubes", "Measure Height") ~ "Monitoring and Vital Signs",
+
+    TEXT %in% c("Activity As Tolerated", "Bedrest", "C Spine Precautions", 
+                "HOB Position (Degrees): 30", "Turn Patient", 
+                "Activity Up Ad Lib", "Apply Sequential Compression Device Hose") ~ "Mobility and Positioning",
+
+    TEXT %in% c("Catheter Early Removal Protocol - Initiate", "Foley To Bedside Bag", 
+                "I & O Strict", "Insert Foley Review list to ensure proper indication", 
+                "Insert and Maintain Nasogastric Tube", 
+                "Nasogastric To Low Intermittent Suction", "I & O", 
+                "Nasogastric To Low Continuous Suction", "Discontinue Foley", 
+                "REMOVE DRAINS/TUBES") ~ "Fluid and Catheter Management",
+
+    TEXT %in% c("Cornell Assessment of Pediatric Delirium (CAPD)", "DELIRIUM GUIDELINE-INITIATE", 
+                "Daily Sedation Holiday (DIS)", "Place Patient On PICU Analgo Sedation Guideline", 
+                "Place Patient On PICU Analgo Sedation Protocol", "Precedex Infusion Parameters", 
+                "Sedation Level Assessment", "Sedation Protocol - Initiate",
+                "External Ventriculostomy Instructions") ~ "Delirium and Sedation Management",
+
+    TEXT %in% c("Notify Physician/Designee For Labs", "Notify Physician/Designee For Urine Output", 
+                "Notify Physician/Designee For Vital Signs", 
+                "Notify Physician/Designee If blood glucose <80 mg/dL, hold insulin and notify physician. Notify MD if declining mental status or headaches.",
+                "Notify Physician/Designee Notify MD with change in mental status", 
+                "Notify Physician/Designee Notify MD with change in mental status. Warning signs of cerebral edema", 
+                "Notify Physician/Designee Notify MD/designee immediately If BG < 100 mg/dl stop insulin. Notify MD if declining mental status or headaches.",
+                "Notify Physician/Designee Temp greater than or equal to 38.0 Any mental status changes", 
+                "Notify Physician/Designee Temp greater than or equal to 38.3 Any mental status changes",
+                "Nursing Communication Order: Assess readiness for daily sedation holiday and discuss with physician.",
+                "Nursing Communication Order: Code drugs to bedside.",
+                "Enter Timed Lab Order Name of test to order: Vancomycin Trough",
+                "Notify Physician/Designee When Patient Arrives On Unit") ~ "Communication and Notifications",
+
+    TEXT %in% c("Seizure Precautions", "Suicide Precautions", "Suicide Precautions Level Red", 
+                "Sitter at Bedside", "CHG Bath", "Pain Intensity Rating", "Mouth Care", 
+                "Pacemaker Settings ICU", "Wound Care") ~ "Safety and Precautions",
+
+    TEXT %in% c("Calculate Code Sheet", "Code Diagnosis Order", "Code drugs to bedside.",
+                "Chest Tube (Nursing)") ~ "Emergency and Code Management",
+
+    TEXT %in% c("Patient Education Materials", "Patient Education-ICU Delirium Teaching", 
+                "Patient Education-Isolation", 
+                "Patient/Parent Education English: https://choa.careforceconnection.org/docs/DOC-9325",
+                "Patient/Parent Education Spanish: https://choa.careforceconnection.org/docs/DOC-9326",
+                "Discharge Instruction") ~ "Patient Education",
+
+    TRUE ~ "Respiratory Care"  # The last item doesn't seem to fall under any other category, so left as "Respiratory Care"
+  ))
+
+NursingCHOAgeneral <- NursingCHOAgeneral %>%
+  group_by(category) %>%
+  summarise(total_n = sum(count, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100) %>%
+  mutate(Site = "CHOA")
+```
+Now we're going to do it for Rochester
+```{r}
+NursingURMCgeneral <- generalurmc %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID) %>%
+  filter(ORDER_TYPE == "Nursing") %>%
+  group_by(TEXT) %>%
+  summarize(count = n()) %>%
+  filter(count > 600)
+NursingURMCgeneral <- NursingURMCgeneral %>%
+   mutate(category = case_when(
+    TEXT %in% c("Continuous pulse oximetry", "Continuous telemetry, non-protocol", 
+                "Daily weights", "Discontinue arterial line", "Vital signs", 
+                "Vital signs/Routine monitoring", "Neuro checks", "Weigh patient",  
+                "Measure height or length", "WAT-1 Scoring per guideline", 
+                "State Behavioral Scale (SBS) Goal for Sedation") ~ "Monitoring and Vital Signs",
+
+    TEXT %in% c("Activity as tolerated", "Bedrest", "Elevate head of bed (specify)", 
+                "Monitor CPM", "Intermittent pneumatic compression (IPC) continuous, with qshift assessment") ~ "Mobility and Positioning",
+
+    TEXT %in% c("Bladder scan", "Catheter Care", "Discontinue foley catheter", 
+                "Do NOT use PICC until placement confirmed by ECG (by vascular access team - see note) or chest xray (confirmed by provider)", 
+                "Do NOT use PICC until placement verified by provider", 
+                "Insert tube / drain (specify)", "PEDS insert/maintain indwelling urinary catheter", 
+                "Remove catheter (specify)", "Straight cath", 
+                "Strict intake and output", "Suction tube / drain (specify)", 
+                "Tube / Drain care - general communication order", 
+                "Intake and output", "Mechanical VTE Prophylaxis Application (Meaningful Use)", 
+                "Mediastinal Tube", "Tube feed flush") ~ "Fluid and Catheter Management",
+
+    TEXT %in% c("CAPD Pediatric Delirium Screening", 
+                "State Behavioral Scale (SBS) Goal for Sedation") ~ "Delirium and Sedation Management",
+
+    TEXT %in% c("Notify Anesthesiologist for pain unresponsive to ordered medications", 
+                "Notify anesthesiologist", "Notify provider", 
+                "Notify provider (specify)", "Notify provider for", 
+                "Nursing action", "Nursing communication", 
+                "Tube / Drain care - general communication order", 
+                "Ventilator PER PICU Staff") ~ "Communication and Notifications",
+
+    TEXT %in% c("Active Transfusion Reaction Monitoring", 
+                "Transfusion reaction management", "Change MT/CT dressing", 
+                "If PICC placed by PICC Service: Please order a Portable PICC Line Check (Chest x-ray)", 
+                "Remove sternotomy-thoracotomy dressing after 48 hrs", 
+                "Pediatric PICC specific catheter care", "Pain assessment") ~ "Safety and Precautions",
+
+    TEXT %in% c("Ventilator PER PICU Staff") ~ "Respiratory Care"
+  ))
+
+NursingURMCgeneral <- NursingURMCgeneral %>%
+  group_by(category) %>%
+  summarise(total_n = sum(count, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5) %>%
+  mutate(Site = "URMC")
+```
+Now we're going to merge it 
+```{r}
+Nursingeneral <- rbind(NursingCHOAgeneral, NursingURMCgeneral)
+ggplot(Nursingeneral, aes(x = Site, y = percentage, fill = category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") 
+```
+Now we're going to do it order type specfiic
+```{r}
+NursingworderURMCgeneral <- generalurmc %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID, has_order) %>%
+  filter(ORDER_TYPE == "Nursing") %>%
+  group_by(TEXT, has_order) %>%
+  summarize(count = n()) %>%
+  filter(count > 600)
+NursingworderURMCgeneral <- NursingworderURMCgeneral %>%
+   mutate(category = case_when(
+    TEXT %in% c("Continuous pulse oximetry", "Continuous telemetry, non-protocol", 
+                "Daily weights", "Discontinue arterial line", "Vital signs", 
+                "Vital signs/Routine monitoring", "Neuro checks", "Weigh patient",  
+                "Measure height or length", "WAT-1 Scoring per guideline", 
+                "State Behavioral Scale (SBS) Goal for Sedation") ~ "Monitoring and Vital Signs",
+
+    TEXT %in% c("Activity as tolerated", "Bedrest", "Elevate head of bed (specify)", 
+                "Monitor CPM", "Intermittent pneumatic compression (IPC) continuous, with qshift assessment") ~ "Mobility and Positioning",
+
+    TEXT %in% c("Bladder scan", "Catheter Care", "Discontinue foley catheter", 
+                "Do NOT use PICC until placement confirmed by ECG (by vascular access team - see note) or chest xray (confirmed by provider)", 
+                "Do NOT use PICC until placement verified by provider", 
+                "Insert tube / drain (specify)", "PEDS insert/maintain indwelling urinary catheter", 
+                "Remove catheter (specify)", "Straight cath", 
+                "Strict intake and output", "Suction tube / drain (specify)", 
+                "Tube / Drain care - general communication order", 
+                "Intake and output", "Mechanical VTE Prophylaxis Application (Meaningful Use)", 
+                "Mediastinal Tube", "Tube feed flush") ~ "Fluid and Catheter Management",
+
+    TEXT %in% c("CAPD Pediatric Delirium Screening", 
+                "State Behavioral Scale (SBS) Goal for Sedation") ~ "Delirium and Sedation Management",
+
+    TEXT %in% c("Notify Anesthesiologist for pain unresponsive to ordered medications", 
+                "Notify anesthesiologist", "Notify provider", 
+                "Notify provider (specify)", "Notify provider for", 
+                "Nursing action", "Nursing communication", 
+                "Tube / Drain care - general communication order", 
+                "Ventilator PER PICU Staff") ~ "Communication and Notifications",
+
+    TEXT %in% c("Active Transfusion Reaction Monitoring", 
+                "Transfusion reaction management", "Change MT/CT dressing", 
+                "If PICC placed by PICC Service: Please order a Portable PICC Line Check (Chest x-ray)", 
+                "Remove sternotomy-thoracotomy dressing after 48 hrs", 
+                "Pediatric PICC specific catheter care", "Pain assessment") ~ "Safety and Precautions",
+
+    TEXT %in% c("Ventilator PER PICU Staff") ~ "Respiratory Care"
+  ))
+
+NursingworderURMCgeneral <- NursingworderURMCgeneral %>%
+   group_by(category, has_order) %>%
+   summarise(total_n = sum(count, na.rm = TRUE), .groups = 'drop') %>%
+   group_by(has_order) %>%
+   mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 )
+NursingworderURMCgeneral <- NursingworderURMCgeneral %>%
+  mutate(Site = "URMC")
+```
+Now we're going to do it for CHOA
+```{r}
+NursingCHOAwordergeneral <- generalCHOA %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID, has_order) %>%
+  filter(ORDER_TYPE == "Nursing") %>%
+  group_by(TEXT, has_order) %>%
+  summarize(count = n()) %>%
+filter(count > 2000)
+NursingCHOAwordergeneral <- NursingCHOAwordergeneral %>%
+   mutate(category = case_when(
+    TEXT %in% c("Blood Pressure On 4 Extremities", "Cardiac Monitoring", 
+                "Neuro Assessment", "Vital Signs", "Weigh", "Total Fluids",
+                "Discontinue Art Line", "Discontinue Line", 
+                "Discontinue Lines and Tubes", "Measure Height") ~ "Monitoring and Vital Signs",
+
+    TEXT %in% c("Activity As Tolerated", "Bedrest", "C Spine Precautions", 
+                "HOB Position (Degrees): 30", "Turn Patient", 
+                "Activity Up Ad Lib", "Apply Sequential Compression Device Hose") ~ "Mobility and Positioning",
+
+    TEXT %in% c("Catheter Early Removal Protocol - Initiate", "Foley To Bedside Bag", 
+                "I & O Strict", "Insert Foley Review list to ensure proper indication", 
+                "Insert and Maintain Nasogastric Tube", 
+                "Nasogastric To Low Intermittent Suction", "I & O", 
+                "Nasogastric To Low Continuous Suction", "Discontinue Foley", 
+                "REMOVE DRAINS/TUBES") ~ "Fluid and Catheter Management",
+
+    TEXT %in% c("Cornell Assessment of Pediatric Delirium (CAPD)", "DELIRIUM GUIDELINE-INITIATE", 
+                "Daily Sedation Holiday (DIS)", "Place Patient On PICU Analgo Sedation Guideline", 
+                "Place Patient On PICU Analgo Sedation Protocol", "Precedex Infusion Parameters", 
+                "Sedation Level Assessment", "Sedation Protocol - Initiate",
+                "External Ventriculostomy Instructions") ~ "Delirium and Sedation Management",
+
+    TEXT %in% c("Notify Physician/Designee For Labs", "Notify Physician/Designee For Urine Output", 
+                "Notify Physician/Designee For Vital Signs", 
+                "Notify Physician/Designee If blood glucose <80 mg/dL, hold insulin and notify physician. Notify MD if declining mental status or headaches.",
+                "Notify Physician/Designee Notify MD with change in mental status", 
+                "Notify Physician/Designee Notify MD with change in mental status. Warning signs of cerebral edema", 
+                "Notify Physician/Designee Notify MD/designee immediately If BG < 100 mg/dl stop insulin. Notify MD if declining mental status or headaches.",
+                "Notify Physician/Designee Temp greater than or equal to 38.0 Any mental status changes", 
+                "Notify Physician/Designee Temp greater than or equal to 38.3 Any mental status changes",
+                "Nursing Communication Order: Assess readiness for daily sedation holiday and discuss with physician.",
+                "Nursing Communication Order: Code drugs to bedside.",
+                "Enter Timed Lab Order Name of test to order: Vancomycin Trough",
+                "Notify Physician/Designee When Patient Arrives On Unit") ~ "Communication and Notifications",
+
+    TEXT %in% c("Seizure Precautions", "Suicide Precautions", "Suicide Precautions Level Red", 
+                "Sitter at Bedside", "CHG Bath", "Pain Intensity Rating", "Mouth Care", 
+                "Pacemaker Settings ICU", "Wound Care") ~ "Safety and Precautions",
+
+    TEXT %in% c("Calculate Code Sheet", "Code Diagnosis Order", "Code drugs to bedside.",
+                "Chest Tube (Nursing)") ~ "Emergency and Code Management",
+
+    TEXT %in% c("Patient Education Materials", "Patient Education-ICU Delirium Teaching", 
+                "Patient Education-Isolation", 
+                "Patient/Parent Education English: https://choa.careforceconnection.org/docs/DOC-9325",
+                "Patient/Parent Education Spanish: https://choa.careforceconnection.org/docs/DOC-9326",
+                "Discharge Instruction") ~ "Patient Education",
+
+    TRUE ~ "Respiratory Care"  # The last item doesn't seem to fall under any other category, so left as "Respiratory Care"
+  ))
+NursingCHOAwordergeneral <- NursingCHOAwordergeneral %>%
+   group_by(category, has_order) %>%
+   summarise(total_n = sum(count, na.rm = TRUE), .groups = 'drop') %>%
+   group_by(has_order) %>%
+   mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 )
+NursingCHOAwordergeneral <- NursingCHOAwordergeneral %>%
+  mutate(Site = "CHOA")
+```
+Now we're going to summarize it 
+```{r}
+Mursingwordergeneral <- rbind(NursingCHOAwordergeneral, NursingworderURMCgeneral)
+ggplot(Mursingwordergeneral, aes(x = has_order, y = percentage, fill = category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") +
+    facet_wrap(~ Site)  
+```
+Now we're going to flip i t
+```{r}
+Mursingwordergeneral <- rbind(NursingCHOAwordergeneral, NursingworderURMCgeneral)
+ggplot(Mursingwordergeneral, aes(x = category, y = percentage, fill = has_order)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") +
+    facet_wrap(~ Site) +
+        theme(axis.text.x = element_text(angle = 45, hjust = 1))  # Rotates the text labels
+
+ggplot(Mursingwordergeneral, aes(x = category, y = has_order, fill = percentage)) +
+  geom_tile(color = "white") +  # Creates the heatmap tiles
+  scale_fill_gradient(low = "red", high = "blue") +  # Gradient from red to blue
+  theme_minimal() +
+  labs(x = "Category", y = "Has Order", title = "Heatmap: Orderset vs No Orderset by Category") +
+  facet_wrap(~ Site) +
+      theme(axis.text.x = element_text(angle = 45, hjust = 1))  # Rotates the text labels
+
+```
+Now we're going to do it for Meds 
+```{r}
+medicationsgeneralCHOA <- generalCHOA%>%
+  select(ORDER_TYPE, TEXT, has_order, ORDERSET_ID ) %>%
+  filter(ORDER_TYPE == "Medications") %>%
+group_by(TEXT, has_order) %>%
+   summarize(count = n()) %>% 
+  filter(count > 3000)
+
+medicationsgeneralCHOA <- medicationsgeneralCHOA %>%
+  mutate(
+    category = case_when(
+      TEXT %in% c(
+        "acetaminophen (TYLENOL) 650 mg",
+        "fentaNYL (SUBLIMAZE) 25 mcg/mL in D5W IV drip",
+        "fentaNYL (SUBLIMAZE) 50 mcg/mL IV drip",
+        "lidocaine (PF) (XYLOCAINE) 20 mg/mL (2 %) injection solution",
+        "lidocaine-prilocaine (EMLA) (2.5 %-2.5 %) topical cream",
+        "ondansetron (PF) (ZOFRAN) 4 mg injection solution",
+        "polyethylene glycol (MIRALAX) 17 g oral packet",
+        "polyethylene glycol (MIRALAX) 8.5 g oral powder",
+        "white petrolatum-mineral oil (LUBRIFRESH P.M.) 83-15 % ophthalmic ointment",
+        "zinc oxide-white petrolatum (SENSI-CARE) topical ointment"
+      ) ~ "Anesthetics and Analgesics",
+
+      TEXT %in% c(
+        "albuterol (VENTOLIN) 2.5 mg inhalation solution",
+        "albuterol (VENTOLIN) 5 mg inhalation solution",
+        "albuterol (VENTOLIN) inhalation solution",
+        "albuterol HFA 90 mcg/actuation oral inhaler",
+        "ipratropium (ATROVENT) 0.25 mg inhalation solution",
+        "ipratropium (ATROVENT) 0.5 mg inhalation solution",
+        "levalbuterol (XOPENEX) 0.63 mg inhalation solution",
+        "racEPINEPHrine (MICRONEFRIN) 0.25 mL inhalation solution",
+        "sodium chloride 3 % inhalation solution",
+        "simethicone (MYLICON) 20 mg suspension"
+      ) ~ "Bronchodilators and Respiratory Treatments",
+
+      TEXT %in% c(
+        "EPINEPHrine (ADRENALIN) 16 mcg/mL in NS IV drip",
+        "milrinone (PRIMACOR) 200 mcg/mL in D5W IV drip",
+        "niCARdipine (CARDENE) 0.2 mg/mL in NS IV drip",
+        "furosemide (LASIX) 10 mg injection solution",
+        "furosemide (LASIX) 20 mg injection solution",
+        "furosemide (LASIX) 3 mg injection solution",
+        "furosemide (LASIX) 5 mg injection solution"
+      ) ~ "Cardiac/Vasopressors/Inotropes",
+
+      TEXT %in% c(
+        "CVL ** 1/2 NS 60 mL with heparin 1 Units/mL IV solution",
+        "D5-1/2NS + 20mEq KCl IV solution",
+        "D5-1/2NS + 20mEq/L KCl IV solution",  # Added this new item here
+        "D5-NS +20 mEq KCl IV solution",
+        "D5-NS +20 mEq/L KCl IV solution",  # Added this new item here
+        "NS 0.9 % IV solution",
+        "NS 0.9% irrigation solution",  # Added this new item here
+        "NS IV solution",
+        "sodium chloride 0.9 % 1 mL injection",
+        "sodium chloride 1 mL injection",
+        "sodium bicarbonate solution",
+        "albumin (ALBUMINAR) 25 % IV solution",
+        "albumin (ALBUMINAR) 5 % IV solution",
+        "fat emulsion (INTRALIPID) 10 g IV",
+        "fat emulsion (INTRALIPID) 8 g IV",
+        "TPN Adolescent/Adult (> 11 years old)",
+        "TPN Neonatal (less than 1 year old)",
+        "TPN Pediatric (1 through 11 years old)",
+        "Neonatal TPN (less than 1 year old)",
+        "Adolescent/Adult TPN (> 11 years old)",
+        "Pediatric TPN (1 through 11 years old)",
+        "D5-1/2NS IV solution",
+        "D5-1/2NS IV solution"
+      ) ~ "Electrolyte and Fluid Replacement",
+
+      TEXT %in% c(
+        "LORazepam (ATIVAN) 2 mg injection solution",
+        "dexMEDEtomidine (PRECEDEX) 4 mcg/mL in NS IV drip",
+        "dexmedeTOMIDine (PRECEDEX) 4 mcg/mL in NS IV drip"  # Added this new item here
+      ) ~ "Sedatives/Anxiolytics",
+
+      TEXT %in% c(
+        "chlorhexidine gluconate 2 % towelette",
+        "hospital approved antimicrobial bath",
+        "nystatin (MYCOSTATIN) 100,000 unit/gram topical powder"
+      ) ~ "Antiseptics/Disinfectants",
+
+      TEXT %in% c(
+        "insulin regular, human (NovoLIN R) 1 Units/mL in NS IV drip"
+      ) ~ "Hormones",
+
+      TEXT %in% c(
+        "heparin (PF) in NS 2 units/mL IV solution",
+        "heparin (PF) in NS 2 units/mL IV syringe",  # Added this new item here
+        "heparin, porcine (PF) 10 unit/mL IV syringe",  # Added this new item here
+        "heparin 100 Units/mL in 1/2 NS IV drip",
+        "alteplase (CATHFLO ACTIVASE) 1 mg injection"
+      ) ~ "Anticoagulants",
+
+      TRUE ~ "Unknown" # Default case if none of the conditions are met
+    )
+  )
+
+medicationsgeneralCHOA$TEXT[medicationsgeneralCHOA$TEXT == ""] <- "pig"
+medicationsgeneralCHOA$TEXT[medicationsgeneralCHOA$TEXT == " "] <- "pig"
+
+medicationsgeneralCHOA <- medicationsgeneralCHOA %>%
+filter(TEXT !=  "pig")
+  
+medicationsgeneralCHOA <- medicationsgeneralCHOA %>%
+  group_by(category) %>%
+  summarise(total_n = sum(count, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100) %>%
+  mutate(Site = "CHOA")
+medicationsgeneralCHOA <- medicationsgeneralCHOA %>%
+  filter(percentage > 5)
+```
+Now we're going to do the same for Rochester
+```{r}
+medicationsgeneralurmc <- generalurmc%>%
+  select(ORDER_TYPE, TEXT, has_order, ORDERSET_ID ) %>%
+  filter(ORDER_TYPE == "Medications") %>%
+group_by(TEXT, has_order) %>%
+   summarize(count = n()) %>% 
+  filter(count > 700)
+medicationsgeneralurmc <- medicationsgeneralurmc %>%
+  mutate(
+    category = case_when(
+      # Nutritional/Parenteral Nutrition
+      TEXT %in% c(
+        "Breast Milk Final Mixture is 20 kcal/oz",
+        "MBM 100 ml Final Mixture is 20 kcal/oz",
+        "Maternal Breast Milk Barcode Label",
+        "Parenteral Nutrition Pt <2 years old Continuous (Turbo)",
+        "Primary Breastmilk Order",
+        "Primary Formula Order",
+        "TPN (2 in 1) Adult Continuous",
+        "TPN (2 in 1) Pediatric Continuous",
+        "TPN (TurboTPN)",
+        "TPN (TurboTPN) Pt <2 years old Continuous",
+        "Final Mixture is 20 kcal/oz"
+      ) ~ "Nutritional/Parenteral Nutrition",
+
+      # Electrolyte and Fluid Replacement
+      TEXT %in% c(
+        "Dextrose 5 %- Sodium Chloride 0.45%",
+        "Dextrose 5 %- Sodium Chloride 0.9 %",
+        "dextrose 5 % - sodium chloride 0.45 %",
+        "dextrose 5 % and 0.45 % NaCl with KCl 20 mEq per liter",
+        "dextrose 5 % and 0.9 % NaCl with KCl 20 mEq per liter",
+        "dextrose 5 % in lactated ringers",
+        "sodium chloride 0.9 % IV",
+        "sodium chloride 0.9 % nebulizer solution 3 mL",
+        "sodium chloride 3 % nebulizer solution 4 mL",
+        "magnesium sulfate 40 mg/mL IV in sterile water syringe"
+      ) ~ "Electrolyte and Fluid Replacement",
+
+      # Anesthetics and Analgesics
+      TEXT %in% c(
+        "acetaminophen (TYLENOL) tablet 650 mg",
+        "fentaNYL (SUBLIMAZE) continuous infusion 20 mcg/ml",
+        "fentaNYL bolus(es) from 20 mcg/M infusion",
+        "fentaNYL bolus(es) from 20 mcg/ml infusion (PEDS)",
+        "furosemide (LASIX) injection 10 mg",
+        "furosemide (LASIX) injection 20 mg",
+        "lidocaine 1 % injection 0.25 mL",
+        "aspirin chewable tablet 81 mg"
+      ) ~ "Anesthetics and Analgesics",
+
+      # Bronchodilators and Respiratory Treatments
+      TEXT %in% c(
+        "albuterol (PROVENTIL) nebulization 2.5 mg",
+        "sodium chloride 0.9 % nebulizer solution 3 mL",
+        "sodium chloride 3 % nebulizer solution 4 mL",
+        "polyethylene glycol (GLYCOLAX,MIRALAX) powder 17 g"
+      ) ~ "Bronchodilators and Respiratory Treatments",
+
+      # Anticoagulants
+      TEXT %in% c(
+        "enoxaparin (LOVENOX) injection 25 mg/ml SD",
+        "heparin continuous infusion 2 units/mL in 0.9% NaCl"
+      ) ~ "Anticoagulants",
+
+      # Sedatives/Anxiolytics
+      TEXT %in% c(
+        "midazolam (VERSED) bolus from 1 mg/ml infusion (PEDS)"
+      ) ~ "Sedatives/Anxiolytics",
+
+      # Antiseptics/Disinfectants
+      TEXT %in% c(
+        "chlorhexidine (PERIDEX) 0.12 % solution 15 mL",
+        "zinc oxide (DESITIN) 40 % paste",
+        "carboxymethylcellulose (REFRESH PLUS) 0.5 % ophthalmic solution 1 drop"
+      ) ~ "Antiseptics/Disinfectants",
+
+      # Antibiotics
+      TEXT %in% c(
+        "ceFAZolin (ANCEF) injection",
+        "alteplase (ACTIVASE) syringe INJ 1 mg"
+      ) ~ "Antibiotics",
+
+      # Antihistamines
+      TEXT %in% c(
+        "famotidine in NaCL (PEPCID) IV 0.4 mg/mL",
+        "ondansetron (ZOFRAN) injection 4 mg"
+      ) ~ "Antihistamines",
+
+      # Nutritional/Other
+      TEXT %in% c(
+        "Glycerin pediatric suppository 0.25 suppository",
+        "Glycerin pediatric suppository 1 suppository",
+                "polyethylene glycol (GLYCOLAX) powder 8.5 g",
+        "polyethylene glycol (GLYCOLAX,MIRALAX) powder 17 g",
+
+
+        "Refrigerated Medication - Pyxis Drawer",
+        "polyethylene glycol (GLYCOLAX) powder 8.5 g"
+      ) ~ "Nutritional/Other",  # Fewer items are categorized as Miscellaneous
+
+      TRUE ~ "Unknown" # Default case if none of the conditions are met
+    )
+  )
+
+medicationsgeneralurmc$TEXT[medicationsgeneralurmc$TEXT == ""] <- "pig"
+medicationsgeneralurmc$TEXT[medicationsgeneralurmc$TEXT == " "] <- "pig"
+
+medicationsgeneralurmc <- medicationsgeneralurmc %>%
+filter(TEXT !=  "pig")
+
+medicationsgeneralurmc <- medicationsgeneralurmc %>%
+  group_by(category) %>%
+  summarise(total_n = sum(count, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100) %>%
+  mutate(Site = "URMC")
+medicationsgeneralurmc <- medicationsgeneralurmc %>%
+  filter(percentage > 9)
+```
+Now we're going to combine it 
+```{r}
+medicationsgeneral <- rbind(medicationsgeneralCHOA, medicationsgeneralurmc)
+ggplot(medicationsgeneral, aes(x = Site, y = percentage, fill = category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") 
+```
+Now we're going to do it with order included 
+```{r}
+medicationsgeneralurmcorder <- generalurmc%>%
+  select(ORDER_TYPE, TEXT, has_order, ORDERSET_ID ) %>%
+  filter(ORDER_TYPE == "Medications") %>%
+group_by(TEXT, has_order) %>%
+   summarize(count = n()) %>% 
+  filter(count > 700)
+medicationsgeneralurmcorder <- medicationsgeneralurmcorder %>%
+  mutate(
+    category = case_when(
+      TEXT %in% c(
+        "Breast Milk Final Mixture is 20 kcal/oz",
+        "MBM 100 ml Final Mixture is 20 kcal/oz",
+        "Maternal Breast Milk Barcode Label",
+        "Parenteral Nutrition Pt <2 years old Continuous (Turbo)",
+        "Primary Breastmilk Order",
+        "Primary Formula Order",
+        "TPN (2 in 1) Adult Continuous",
+        "TPN (2 in 1) Pediatric Continuous",
+        "TPN (TurboTPN)",
+        "TPN (TurboTPN) Pt <2 years old Continuous"
+      ) ~ "Nutritional/Parenteral Nutrition",
+
+      TEXT %in% c(
+        "Dextrose 5 %- Sodium Chloride 0.45%",
+        "Dextrose 5 %- Sodium Chloride 0.9 %",
+        "dextrose 5 % - sodium chloride 0.45 %",
+        "dextrose 5 % and 0.45 % NaCl with KCl 20 mEq per liter",
+        "dextrose 5 % and 0.9 % NaCl with KCl 20 mEq per liter",
+        "dextrose 5 % in lactated ringers",
+        "sodium chloride 0.9 % IV",
+        "sodium chloride 0.9 % nebulizer solution 3 mL",
+        "sodium chloride 3 % nebulizer solution 4 mL"
+      ) ~ "Electrolyte and Fluid Replacement",
+
+      TEXT %in% c(
+        "acetaminophen (TYLENOL) tablet 650 mg",
+        "fentaNYL (SUBLIMAZE) continuous infusion 20 mcg/ml",
+        "fentaNYL bolus(es) from 20 mcg/mL infusion",
+        "fentaNYL bolus(es) from 20 mcg/ml infusion (PEDS)",
+        "furosemide (LASIX) injection 10 mg",
+        "furosemide (LASIX) injection 20 mg",
+        "lidocaine 1 % injection 0.25 mL"
+      ) ~ "Anesthetics and Analgesics",
+
+      TEXT %in% c(
+        "albuterol (PROVENTIL) nebulization 2.5 mg",
+        "sodium chloride 0.9 % nebulizer solution 3 mL",
+        "sodium chloride 3 % nebulizer solution 4 mL"
+      ) ~ "Bronchodilators and Respiratory Treatments",
+
+      TEXT %in% c(
+        "enoxaparin (LOVENOX) injection 25 mg/ml SD",
+        "heparin continuous infusion 2 units/mL in 0.9% NaCl"
+      ) ~ "Anticoagulants",
+
+      TEXT %in% c(
+        "midazolam (VERSED) bolus from 1 mg/ml infusion (PEDS)"
+      ) ~ "Sedatives/Anxiolytics",
+
+      TEXT %in% c(
+        "chlorhexidine (PERIDEX) 0.12 % solution 15 mL",
+        "zinc oxide (DESITIN) 40 % paste"
+      ) ~ "Antiseptics/Disinfectants",
+
+      TEXT %in% c(
+        "ceFAZolin (ANCEF) injection"
+      ) ~ "Antibiotics",
+
+      TEXT %in% c(
+        "famotidine in NaCL (PEPCID) IV 0.4 mg/mL"
+      ) ~ "Antihistamines",
+
+      TEXT %in% c(
+        "Aspirin chewable tablet 81 mg",
+        "Ondansetron (ZOFRAN) injection 4 mg"
+      ) ~ "Analgesics/Antiemetics",
+
+      TEXT %in% c(
+        "Carboxymethylcellulose (REFRESH PLUS) 0.5 % ophthalmic solution 1 drop"
+      ) ~ "Ophthalmic Agents",
+
+      TEXT %in% c(
+        "Glycerin pediatric suppository 0.25 suppository",
+        "Glycerin pediatric suppository 1 suppository",
+        "Polyethylene glycol (GLYCOLAX) powder 8.5 g",
+        "Polyethylene glycol (GLYCOLAX,MIRALAX) powder 17 g"
+      ) ~ "Laxatives",
+
+      TEXT %in% c(
+        "Magnesium sulfate 40 mg/mL IV in sterile water syringe"
+      ) ~ "Electrolyte Supplements",
+
+      TEXT %in% c(
+        "Refrigerated Medication - Pyxis Drawer",
+        "alteplase (ACTIVASE) syringe INJ 1 mg"
+      ) ~ "Thrombolytics",
+
+      TRUE ~ "Unknown" # Default case if none of the conditions are met
+    )
+  )
+
+
+medicationsgeneralurmcorder$TEXT[medicationsgeneralurmcorder$TEXT == ""] <- "pig"
+medicationsgeneralurmcorder$TEXT[medicationsgeneralurmcorder$TEXT == " "] <- "pig"
+
+medicationsgeneralurmcorder <- medicationsgeneralurmcorder %>%
+filter(TEXT !=  "pig")
+medicationsgeneralurmcorder <- medicationsgeneralurmcorder %>%
+   group_by(category, has_order) %>%
+   summarise(total_n = sum(count, na.rm = TRUE), .groups = 'drop') %>%
+   group_by(has_order) %>%
+   mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 )
+medicationsgeneralurmcorder <- medicationsgeneralurmcorder %>%
+  mutate(Site = "URMC")
+```
+Now we have to do it for CHOA
+```{r}
+medicationsgeneralCHOAorder <- generalCHOA%>%
+  select(ORDER_TYPE, TEXT, has_order, ORDERSET_ID ) %>%
+  filter(ORDER_TYPE == "Medications") %>%
+group_by(TEXT, has_order) %>%
+   summarize(count = n()) %>% 
+  filter(count > 3000)
+
+medicationsgeneralCHOAorder <- medicationsgeneralCHOAorder %>%
+  mutate(
+    category = case_when(
+      TEXT %in% c(
+        "acetaminophen (TYLENOL) 650 mg",
+        "fentaNYL (SUBLIMAZE) 25 mcg/mL in D5W IV drip",
+        "fentaNYL (SUBLIMAZE) 50 mcg/mL IV drip",
+        "lidocaine (PF) (XYLOCAINE) 20 mg/mL (2 %) injection solution",
+        "lidocaine-prilocaine (EMLA) (2.5 %-2.5 %) topical cream",
+        "ondansetron (PF) (ZOFRAN) 4 mg injection solution",
+        "polyethylene glycol (MIRALAX) 17 g oral packet",
+        "polyethylene glycol (MIRALAX) 8.5 g oral powder",
+        "white petrolatum-mineral oil (LUBRIFRESH P.M.) 83-15 % ophthalmic ointment",
+        "zinc oxide-white petrolatum (SENSI-CARE) topical ointment"
+      ) ~ "Anesthetics and Analgesics",
+
+      TEXT %in% c(
+        "albuterol (VENTOLIN) 2.5 mg inhalation solution",
+        "albuterol (VENTOLIN) 5 mg inhalation solution",
+        "albuterol (VENTOLIN) inhalation solution",
+        "albuterol HFA 90 mcg/actuation oral inhaler",
+        "ipratropium (ATROVENT) 0.25 mg inhalation solution",
+        "ipratropium (ATROVENT) 0.5 mg inhalation solution",
+        "levalbuterol (XOPENEX) 0.63 mg inhalation solution",
+        "racEPINEPHrine (MICRONEFRIN) 0.25 mL inhalation solution",
+        "sodium chloride 3 % inhalation solution",
+        "simethicone (MYLICON) 20 mg suspension"
+      ) ~ "Bronchodilators and Respiratory Treatments",
+
+      TEXT %in% c(
+        "EPINEPHrine (ADRENALIN) 16 mcg/mL in NS IV drip",
+        "milrinone (PRIMACOR) 200 mcg/mL in D5W IV drip",
+        "niCARdipine (CARDENE) 0.2 mg/mL in NS IV drip",
+        "furosemide (LASIX) 10 mg injection solution",
+        "furosemide (LASIX) 20 mg injection solution",
+        "furosemide (LASIX) 3 mg injection solution",
+        "furosemide (LASIX) 5 mg injection solution"
+      ) ~ "Cardiac/Vasopressors/Inotropes",
+
+      TEXT %in% c(
+        "CVL ** 1/2 NS 60 mL with heparin 1 Units/mL IV solution",
+        "D5-1/2NS + 20mEq KCl IV solution",
+        "D5-1/2NS + 20mEq/L KCl IV solution",  # Added this new item here
+        "D5-NS +20 mEq KCl IV solution",
+        "D5-NS +20 mEq/L KCl IV solution",  # Added this new item here
+        "NS 0.9 % IV solution",
+        "NS 0.9% irrigation solution",  # Added this new item here
+        "NS IV solution",
+        "sodium chloride 0.9 % 1 mL injection",
+        "sodium chloride 1 mL injection",
+        "sodium bicarbonate solution",
+        "albumin (ALBUMINAR) 25 % IV solution",
+        "albumin (ALBUMINAR) 5 % IV solution",
+        "fat emulsion (INTRALIPID) 10 g IV",
+        "fat emulsion (INTRALIPID) 8 g IV",
+        "TPN Adolescent/Adult (> 11 years old)",
+        "TPN Neonatal (less than 1 year old)",
+        "TPN Pediatric (1 through 11 years old)",
+        "Neonatal TPN (less than 1 year old)",
+        "Adolescent/Adult TPN (> 11 years old)",
+        "Pediatric TPN (1 through 11 years old)",
+        "D5-1/2NS IV solution",
+        "D5-1/2NS IV solution"
+      ) ~ "Electrolyte and Fluid Replacement",
+
+      TEXT %in% c(
+        "LORazepam (ATIVAN) 2 mg injection solution",
+        "dexMEDEtomidine (PRECEDEX) 4 mcg/mL in NS IV drip",
+        "dexmedeTOMIDine (PRECEDEX) 4 mcg/mL in NS IV drip"  # Added this new item here
+      ) ~ "Sedatives/Anxiolytics",
+
+      TEXT %in% c(
+        "chlorhexidine gluconate 2 % towelette",
+        "hospital approved antimicrobial bath",
+        "nystatin (MYCOSTATIN) 100,000 unit/gram topical powder"
+      ) ~ "Antiseptics/Disinfectants",
+
+      TEXT %in% c(
+        "insulin regular, human (NovoLIN R) 1 Units/mL in NS IV drip"
+      ) ~ "Hormones",
+
+      TEXT %in% c(
+        "heparin (PF) in NS 2 units/mL IV solution",
+        "heparin (PF) in NS 2 units/mL IV syringe",  # Added this new item here
+        "heparin, porcine (PF) 10 unit/mL IV syringe",  # Added this new item here
+        "heparin 100 Units/mL in 1/2 NS IV drip",
+        "alteplase (CATHFLO ACTIVASE) 1 mg injection"
+      ) ~ "Anticoagulants",
+
+      TRUE ~ "Unknown" # Default case if none of the conditions are met
+    )
+  )
+
+medicationsgeneralCHOAorder$TEXT[medicationsgeneralCHOAorder$TEXT == ""] <- "pig"
+medicationsgeneralCHOAorder$TEXT[medicationsgeneralCHOAorder$TEXT == " "] <- "pig"
+
+medicationsgeneralCHOAorder <- medicationsgeneralCHOAorder %>%
+filter(TEXT !=  "pig")
+  
+medicationsgeneralCHOAorder <- medicationsgeneralCHOAorder %>%
+   group_by(category, has_order) %>%
+   summarise(total_n = sum(count, na.rm = TRUE), .groups = 'drop') %>%
+   group_by(has_order) %>%
+   mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 )
+medicationsgeneralCHOAorder <- medicationsgeneralCHOAorder %>%
+  mutate(Site = "CHOA")
+```
+Now we're going to combine it 
+```{r}
+medicationsgeneralorder <- rbind(medicationsgeneralCHOAorder, medicationsgeneralurmcorder)
+ggplot(medicationsgeneralorder, aes(x = has_order, y = percentage, fill = category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") +
+    facet_wrap(~ Site)  
+```
+Now we're going to flip it 
+```{r}
+ggplot(medicationsgeneralorder, aes(x = category, y = Site, fill = percentage)) +
+  geom_tile(color = "white") +
+  theme_minimal() +
+  labs(x = "Category", y = "Site", title = "Heatmap: Orderset vs No Orderset by Category") +
+  scale_fill_gradient(low = "white", high = "steelblue") +
+  facet_wrap(~ has_order) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  # Rotates the text labels
+
+```
+Fianlly we're going to do Labs
+```{r}
+generallabsCHOA <- generalCHOA %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID) %>%
+  filter(ORDER_TYPE == "Lab") %>%
+  group_by(TEXT) %>%
+  summarize(count = n()) %>%
+  filter(count > 1500) %>%
+  mutate(
+    
+generallabsCHOA <- generallabsCHOA %>%
+group_by(category) %>%
+  summarise(total_n = sum(count, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 ) 
+generallabsCHOA <- generallabsCHOA%>%
+mutate(Site = "CHOA")
+```
+Now we're going to do the same for URMC
+```{r}
+generallabsURMC <- generalurmc %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID) %>%
+  filter(ORDER_TYPE == "Lab") %>%
+  group_by(TEXT) %>%
+  summarize(count = n()) %>%
+  filter(count > 650) 
+
+generallabsURMC <- generallabsURMC %>%
+   mutate(
+    category = case_when(
+      TEXT %in% c(
+        "Acetaminophen", "Albumin", "Ammonia", "Renal Function Panel", "Amylase", "Basic Metabolic Panel", "Hepatic Function Panel",
+        "Beta Hydroxybutyric", "Bilirubin Direct", "Bilirubin Total",
+        "Bilirubin, fractionated", "Calcium Ionized Order", "Creatinine, urine",
+        "Ferritin", "Gamma GGT", "Glucose, CSF", "Hemoglobin A1C",
+        "Ionized calcium, serum", "LDH", "Lactic Acid", "Lactic Acid Whole Blood",
+        "Lipase", "Magnesium", "NT-pro BNP", "Newborn metabolic screen",
+        "Osmolality", "Osmolality, urine", "Phosphorous", "Phosphorus", "Potassium",
+        "Prealbumin", "Sodium", "Sodium, urine", "Triglyceride", "Triglycerides",
+        "Uric Acid", "Vitamin D 25 hydroxy", "Comp Metabolic Panel", "Basic metabolic panel
+",
+      ) ~ "Chemistry / Metabolic",
+      
+      TEXT %in% c(
+        "APTT", "Antithrombin Assay", "Antithrombin III Activity Assay", "Antithrombin III",
+        "CBC", "CBC-Diff", "CBC and differential", "DIC Screen", "ESR", "Ferritin",
+        "Fibrinogen", "Fibrinogen Activity", "HCT and Hgb", "Hematocrit", "HGB-HCT",
+        "HGB-HCT-PLT", "Heparin Assay (hybrid Anti-Xa)", "Heparin, anti XA",
+        "LMWH Heparin, anti XA", "Platelet count- Heparin", "Protime-INR", "PT and PTT",
+        "RETIC COUNT", "Reticulocytes", "Art gases / whole blood panel", "Arterial blood panel
+", "Blood gas, arterial", "Blood gas, capillary
+",
+
+
+      ) ~ "Hematology / Coagulation",
+      
+      TEXT %in% c(
+        "Cortisol", "Cortisol Level", "T4 Free", "T4, free",
+        "Thyroid Stim Hormone", "TSH", "Salicylate", "Tacrolimus Level", "Vitamin D 25 hydroxy (Routine deficiency testing),
+"
+      ) ~ "Endocrine / Hormones",
+      
+      TEXT %in% c(
+        "C-Reactive Protein", "CRP", "COVID-19 PCR", "DECLN - INTERPRETATION DECLINED",
+        "Occult Blood Stool", "Procalcitonin", "Urinalysis",
+        "Urinalysis with reflex to culture Clean catch/Voided",
+        "Urinalysis with reflex to culture In and out Straight Cath",
+        "Urinalysis with reflex to culture Indwelling catheter (Foley)",
+        "Urinalysis without reflex to culture", "Urinalysis with Microscopic UA",
+        "Urinalysis with microscopic", "Urinalysis with reflex to Microscopic UA",
+        "Urinalysis with reflex to Microscopic UA and reflex to Bacterial Culture",
+        "CSF Cell Count/Diff", "Cell count with differential, CSF", "CSF Glucose",
+        "Glucose, CSF", "CSF Protein", "Protein, CSF", "NGAL Urine", "C reactive protein
+",
+      ) ~ "Infectious / Inflammatory / Microbiology",
+      
+      TEXT %in% c(
+        "Dilantin (Phenytoin) Level", "Phenytoin level, total", "VANCOMYCIN TROUGH
+", "Phenobarbital Level",
+        "Vancomycin Trough", "Vancomycin Random", "Vancomycin, random", "Vancomycin, trough"
+      ) ~ "Toxicology / Drug Monitoring",
+      
+      TRUE ~ "Other"
+    )
+  )
+
+
+generallabsURMC <- generallabsURMC %>%
+group_by(category) %>%
+  summarise(total_n = sum(count, na.rm = TRUE)) %>%
+  mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 ) 
+generallabsURMC <- generallabsURMC%>%
+mutate(Site = "URMC")
+```
+Now we're  going to combine it 
+```{r}
+
+
+```
+Now we're going to do it with order 
+```{r}
+generallabsURMCorder <- generalurmc %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID, has_order) %>%
+  filter(ORDER_TYPE == "Lab") %>%
+  group_by(TEXT, has_order) %>%
+  summarize(count = n()) %>%
+  filter(count > 800) 
+generallabsURMCorder <- generallabsURMCorder %>%
+   mutate(
+    category = case_when(
+      TEXT %in% c(
+        "Acetaminophen"
+      ) ~ "Anesthetics and Analgesics",
+      
+      TEXT %in% c(
+        "Ammonia",
+        "Bilirubin Direct",
+        "Gamma GGT",
+        "Albumin",
+        "Bilirubin, fractionated",
+        "Hepatic function panel"
+      ) ~ "Liver Function Tests",
+      
+      TEXT %in% c(
+        "Basic Metabolic Panel",
+        "Comp Metabolic Panel",
+        "Magnesium",
+        "Phosphorous",
+        "Phosphorus",
+        "Potassium",
+        "Renal Function Panel",
+        "Sodium",
+        "Uric Acid",
+        "Creatinine, urine",
+        "Osmolality",
+        "Osmolality, urine",
+        "Ionized calcium, serum"
+      ) ~ "Renal Function and Electrolytes",
+      
+      TEXT %in% c(
+        "Antithrombin III Activity Assay",
+        "CBC",
+        "CBC-Diff",
+        "DIC Screen",
+        "ESR",
+        "Fibrinogen",
+        "Fibrinogen Activity",
+        "HGB-HCT",
+        "HGB-HCT-PLT",
+        "Hemoglobin A1C",
+        "Heparin Assay (hybrid Anti-Xa)",
+        "PT and PTT",
+        "RETIC COUNT",
+        "CBC and differential",
+        "APTT",
+        "Antithrombin III",
+        "HCT and Hgb",
+         "Art gases / whole blood panel",
+        "Arterial blood panel",
+        "Blood gas, arterial",
+        "Blood gas, capillary",
+        "Venous blood gas",
+        "Venous blood gas from the PICC line",
+        "Venous blood panel",
+        "Venous gases / whole blood panel",
+        "Whole blood panel, capillary",
+        "Hematocrit",
+        "Heparin, anti XA",
+        "LMWH Heparin, anti XA",
+        "Platelet count- Heparin",
+        "Protime-INR",
+        "Sedimentation rate, automated"
+      ) ~ "Hematology",
+      
+      TEXT %in% c(
+        "Brain Natriuretic Peptide",
+        "CPK",
+        "Troponin Intact",
+        "CK",
+        "NT-pro BNP",
+        "Triglycerides"
+      ) ~ "Cardiac Markers",
+      
+      TEXT %in% c(
+        "Amylase",
+        "Lipase",
+        "Lactic Acid",
+        "Lactic Acid Whole Blood",
+        "Cortisol",
+        "T4 Free",
+        "Basic metabolic panel",
+        "Comprehensive metabolic panel",
+        "TSH",
+        "Prealbumin"
+      ) ~ "Metabolic Tests",
+      
+      TEXT %in% c(
+        "C-Reactive Protein",
+        "Ferritin",
+        "Procalcitonin",
+        "C reactive protein"
+      ) ~ "Inflammatory Markers",
+      
+      TEXT %in% c(
+        "CSF Glucose",
+        "CSF Protein",
+        "CSF Cell Count/Diff",
+        "COVID-19 PCR",
+        "Vancomycin random",
+        "Vancomycin trough"
+      ) ~ "Infectious Disease",
+      
+      TEXT %in% c(
+        "Thyroid Stim Hormone",
+        "T4 Free",
+        "TSH"
+      ) ~ "Thyroid Function Tests",
+      
+      TEXT %in% c(
+        "Dilantin (Phenytoin) Level",
+        "Phenobarbital Level",
+        "VANCOMYCIN TROUGH",
+        "Vancomycin Trough"
+      ) ~ "Drug and Toxicology",
+      
+      TEXT %in% c(
+        "Urinalysis with reflex to culture Indwelling catheter (Foley)",
+        "Urinalysis with Microscopic UA",
+        "Urinalysis with reflex to Microscopic UA",
+        "Urinalysis with reflex to Microscopic UA and reflex to Bacterial Culture"
+      ) ~ "Urinalysis",
+      
+  
+      
+      TEXT %in% c(
+        "Coox Profile",
+        "Cortisol Level",
+        "LDH",
+        "Triglyceride",
+        "DECLN - INTERPRETATION DECLINED"
+      ) ~ "Miscellaneous",
+      
+      TRUE ~ "Other"
+    )
+  )
+generallabsURMCorder <- generallabsURMCorder %>%
+   group_by(category, has_order) %>%
+   summarise(total_n = sum(count, na.rm = TRUE), .groups = 'drop') %>%
+   group_by(has_order) %>%
+   mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 )
+generallabsURMCorder <- generallabsURMCorder %>%
+  mutate(Site = "URMC")
+```
+Now we're going to do it for CHOA
+```{r}
+generallabsCHOAorder <- generalCHOA %>%
+  select(ORDER_TYPE, TEXT, ORDERSET_ID, has_order) %>%
+  filter(ORDER_TYPE == "Lab") %>%
+  group_by(TEXT, has_order) %>%
+  summarize(count = n()) %>%
+  filter(count > 2500) %>%
+  mutate(
+    category = case_when(
+      TEXT %in% c(
+        "Acetaminophen"
+      ) ~ "Anesthetics and Analgesics",
+      
+      TEXT %in% c(
+        "Ammonia",
+        "Bilirubin Direct",
+        "Gamma GGT"
+      ) ~ "Liver Function Tests",
+      
+      TEXT %in% c(
+        "Basic Metabolic Panel",
+        "Comp Metabolic Panel",
+        "Magnesium",
+        "Phosphorous",
+        "Phosphorus",
+        "Potassium",
+        "Renal Function Panel",
+        "Sodium",
+        "Uric Acid"
+      ) ~ "Renal Function and Electrolytes",
+      
+      TEXT %in% c(
+        "Antithrombin III Activity Assay",
+        "CBC",
+        "CBC-Diff",
+        "DIC Screen",
+        "ESR",
+        "Fibrinogen",
+        "Fibrinogen Activity",
+        "HGB-HCT",
+        "HGB-HCT-PLT",
+        "Hemoglobin A1C",
+        "Heparin Assay (hybrid Anti-Xa)",
+        "PT and PTT",
+        "RETIC COUNT"
+      ) ~ "Hematology",
+      
+      TEXT %in% c(
+        "Brain Natriuretic Peptide",
+        "CPK",
+        "Troponin Intact"
+      ) ~ "Cardiac Markers",
+      
+      TEXT %in% c(
+        "Amylase",
+        "Lipase",
+        "Lactic Acid",
+        "Lactic Acid Whole Blood"
+      ) ~ "Metabolic Tests",
+      
+      TEXT %in% c(
+        "C-Reactive Protein",
+        "Ferritin",
+        "Procalcitonin"
+      ) ~ "Inflammatory Markers",
+      
+      TEXT %in% c(
+        "CSF Glucose",
+        "CSF Protein",
+        "CSF Cell Count/Diff"
+      ) ~ "Infectious Disease",
+      
+      TEXT %in% c(
+        "Thyroid Stim Hormone",
+        "T4 Free"
+      ) ~ "Thyroid Function Tests",
+      
+      TEXT %in% c(
+        "Dilantin (Phenytoin) Level",
+        "Phenobarbital Level",
+        "VANCOMYCIN TROUGH",
+        "Vancomycin Trough"
+      ) ~ "Drug and Toxicology",
+      
+      TEXT %in% c(
+        "Urinalysis with reflex to culture Indwelling catheter (Foley)"
+      ) ~ "Urinalysis",
+      
+      TEXT %in% c(
+        "Coox Profile",
+        "Cortisol Level",
+        "LDH",
+        "Triglyceride"
+      ) ~ "Other",
+      
+      TRUE ~ "Other"
+    )
+  )
+generallabsCHOAorder <- generallabsCHOAorder %>%
+   group_by(category, has_order) %>%
+   summarise(total_n = sum(count, na.rm = TRUE), .groups = 'drop') %>%
+   group_by(has_order) %>%
+   mutate(percentage = total_n / sum(total_n) * 100) %>%
+  filter(percentage > 5 )
+generallabsCHOAorder <- generallabsCHOAorder %>%
+  mutate(Site = "CHOA")
+```
+```{r}
+generallabsorder <- rbind(generallabsCHOAorder, generallabsURMCorder)
+ggplot(generallabsorder, aes(x = has_order, y = percentage, fill = category)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") +
+          facet_wrap(~ Site) 
+```
+Now we're going to flip it 
+```{r}
+ggplot(generallabsorder, aes(x = category, y = percentage, fill = has_order)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Has Order", y = "Percentage", title = "Stacked Bar Chart: Orderset vs No Orderset by Category") +
+  scale_fill_brewer(palette = "Set3") +
+          facet_wrap(~ Site) +
+        theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+```
+
+Now the final thing we're going to do is figure out orders placed outside of ordersets this is going to be a bit more difficult since we'll have to create a time block
+```{r}
+generaloutsideOrderURMC <- generalurmc %>%
+select(HID, PLACED_TS, has_order) %>%
+filter(PLACED_TS >8000) %>%
+  arrange(HID, PLACED_TS) %>%
+  group_by(HID) %>%
+  mutate(
+    block_start_time = ifelse(has_order != 'No Orderset', PLACED_TS, NA)
+  ) %>%
+  tidyr::fill(block_start_time, .direction = "down") %>%
+  mutate(
+    within_45_minutes = (PLACED_TS - block_start_time <= 45 * 60)
+  ) %>%
+  summarize(
+    CountOutsideOrders = sum(within_45_minutes & has_order == 'No Orderset', na.rm = TRUE)
+  ) %>%
+  mutate(Site = "URMC")
+summary(generaloutsideOrderURMC$CountOutsideOrders)
+count_zeros_generaloutsideURMC <- sum(generaloutsideOrderURMC$CountOutsideOrders == 0, na.rm = TRUE)
+print(count_zeros_generaloutsideURMC)
+
+```
+Now we're going to do it for CHOA
+```{r}
+generaloutsideOrderCHOA <- generalCHOA %>%
+select(HID, PLACED_TS, has_order) %>%
+filter(PLACED_TS >8000) %>%
+  arrange(HID, PLACED_TS) %>%
+  group_by(HID) %>%
+  mutate(
+    block_start_time = ifelse(has_order != 'No Orderset', PLACED_TS, NA)
+  ) %>%
+  tidyr::fill(block_start_time, .direction = "down") %>%
+  mutate(
+    within_45_minutes = (PLACED_TS - block_start_time <= 45 * 60)
+  ) %>%
+  summarize(
+    CountOutsideOrders = sum(within_45_minutes & has_order == 'No Orderset', na.rm = TRUE)
+  )  %>%
+  mutate(Site = "CHOA")
+summary(generaloutsideOrderCHOA$CountOutsideOrders)
+#Now I want to find how many were 0 
+count_zeros_generaloutsideCHOA <- sum(generaloutsideOrderCHOA$CountOutsideOrders == 0, na.rm = TRUE)
+print(count_zeros_generaloutsideCHOA)
+
+```
+Now we're  going to combine it 
+```{r}
+generaloutsideOrder <- rbind(generaloutsideOrderCHOA, generaloutsideOrderURMC)
+ggplot(generaloutsideOrder, aes(x = Site, y = CountOutsideOrders, fill = Site)) +
+  geom_boxplot() +
+  labs(title = "Number of Orders placed outset of Ordersets ",
+       x = "Site",
+       y = "Value") +
+  theme_minimal() +
+  ylim(0,25)
+```
+Now for Abnormal Lab Results hopefully not as messy 
+```{r}
+choanumber <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+BASE_NAME
+FROM choa.lab_result_flags
+
+  ")
+)
+URMCnumber <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+BASE_NAME
+FROM urmc.lab_result_flags
+
+  ")
+)
+
+```
+Ok so the first thing I want to find is what percentage of the orders were deemed abnormal or not. We're first going to turn the empty ones into No alert 
+```{r}
+choaabnormal <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+*
+FROM choa.lab_result_flags
+  ")
+)
+#Going to turn the empty ones into None 
+choaabnormal$RESULT_FLAG[choaabnormal$RESULT_FLAG == ""] <- "None"
+choaabnormal$RESULT_FLAG[choaabnormal$RESULT_FLAG == " "] <- "None"
+choaabnormal1 <- choaabnormal %>%
+group_by(RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences
+    percentage = round((count / nrow(choaabnormal)) * 100, 2)
+  )  %>%
+    mutate( Site = "CHOA")
+
+#i want to combine the High and Low alerts together 
+
+```
+Going to do the same for rochester
+```{r}
+urmcabnormal <- DBI::dbGetQuery(
+  con,
+  paste0("
+  SELECT 
+*
+FROM urmc.lab_result_flags
+  ")
+)
+#Going to turn the empty ones into None 
+urmcabnormal$RESULT_FLAG[urmcabnormal$RESULT_FLAG == ""] <- "None"
+urmcabnormal$RESULT_FLAG[urmcabnormal$RESULT_FLAG == " "] <- "None"
+urmcabnormal1 <- urmcabnormal %>%
+group_by(RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences
+    percentage = round((count / nrow(urmcabnormal)) * 100, 2)
+  ) %>%
+  mutate( Site = "URMC")
+```
+Goign to combine it 
+```{r}
+abnormal <- rbind(urmcabnormal1, choaabnormal1)
+ggplot(abnormal, aes(x = Site, y = percentage, fill = RESULT_FLAG)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  labs(x = "Category", y = "Proportion", title = "Stacked Bar Chart by Site") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+library(ggplot2)
+```
+So Looks like they're the same for each but now I want to break it down for every group to see maybe if its different. First we're going to filter out groups 
+```{r}
+# Step 1: Group by COMMON_NAME to get overall percentages
+# Step 1: Group by COMMON_NAME to get overall percentages and filter
+urmcabnormalspecific <- urmcabnormal %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  )) %>%
+  group_by(COMMON_NAME) %>%
+  summarise(
+    total_count = n(),  # Count the total occurrences per COMMON_NAME
+    total_percentage = round((total_count / nrow(urmcabnormal)) * 100, 2)  # Overall percentage
+  ) %>%
+  mutate(Site = "URMC") %>%
+  filter(total_percentage > 2)  # Filter based on overall percentage for COMMON_NAME
+
+# Step 2: Group by both COMMON_NAME and RESULT_FLAG, and calculate percentage based on total COMMON_NAME count
+urmcabnormalspecific_detailed <- urmcabnormal %>%
+  filter(COMMON_NAME %in% urmcabnormalspecific$COMMON_NAME) %>%  # Keep only filtered COMMON_NAME
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Ensure consistency
+    TRUE ~ RESULT_FLAG
+  )) %>%
+  group_by(COMMON_NAME, RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences
+    total_count_common_name = sum(count)  # Get total count for each COMMON_NAME
+  ) %>%
+  left_join(urmcabnormalspecific, by = "COMMON_NAME") %>%  # Join to get the total count for each COMMON_NAME
+  mutate(
+    percentage = round((count / total_count) * 100, 2)  # Calculate percentage for each RESULT_FLAG within COMMON_NAME
+  ) %>%
+  mutate(Site = "URMC")
+urmcabnormalspecific_detailed <- urmcabnormalspecific_detailed %>%
+  select(COMMON_NAME, RESULT_FLAG, percentage, Site)
+urmcabnormalspecific_detailed <- urmcabnormalspecific_detailed %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+ggplot(urmcabnormalspecific_detailed, aes(x = COMMON_NAME, y = percentage, fill = RESULT_FLAG)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Distribution of Result Flags by Common Name",
+       x = "Common Name",
+       y = "Percentage",
+       fill = "Result Flag") +
+  theme_minimal() +
+    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))  # Rotate x-axis labels for readability
+```
+now for CHOA
+```{r}
+choaabnormalspecific <- choaabnormal %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  )) %>%
+  group_by(COMMON_NAME) %>%
+  summarise(
+    total_count = n(),  # Count the total occurrences per COMMON_NAME
+    total_percentage = round((total_count / nrow(choaabnormal)) * 100, 2)  # Overall percentage
+  ) %>%
+  mutate(Site = "CHOA") %>%
+  filter(total_percentage > 2)  # Filter based on overall percentage for COMMON_NAME
+
+# Step 2: Group by both COMMON_NAME and RESULT_FLAG, and calculate percentage based on total COMMON_NAME count
+choaabnormalspecific_detailed <- choaabnormal %>%
+  filter(COMMON_NAME %in% choaabnormalspecific$COMMON_NAME) %>%  # Keep only filtered COMMON_NAME
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Ensure consistency
+    TRUE ~ RESULT_FLAG
+  )) %>%
+  group_by(COMMON_NAME, RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences
+    total_count_common_name = sum(count)  # Get total count for each COMMON_NAME
+  ) %>%
+  left_join(choaabnormalspecific, by = "COMMON_NAME") %>%  # Join to get the total count for each COMMON_NAME
+  mutate(
+    percentage = round((count / total_count) * 100, 2)  # Calculate percentage for each RESULT_FLAG within COMMON_NAME
+  ) %>%
+  mutate(Site = "CHOA")
+
+choaabnormalspecific_detailed <- choaabnormalspecific_detailed %>%
+  select(COMMON_NAME, RESULT_FLAG, percentage, Site)
+
+choaabnormalspecific_detailed <- choaabnormalspecific_detailed %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+# Create the bar plot for CHOA data
+ggplot(choaabnormalspecific_detailed, aes(x = COMMON_NAME, y = percentage, fill = RESULT_FLAG)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Distribution of Result Flags by Common Name (CHOA)",
+       x = "Common Name",
+       y = "Percentage",
+       fill = "Result Flag") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))  # Rotate x-axis labels for readability
+
+
+```
+```{r}
+abnormalspecific <- rbind(choaabnormalspecific, urmcabnormalspecific)
+ggplot(abnormalspecific, aes(x = total_percentage, y = COMMON_NAME, group = COMMON_NAME, color = Site)) +
+  geom_point(size = 3) +
+  geom_line(aes(group = COMMON_NAME)) +
+  theme_minimal() +
+  labs(x = "Total Percentage", y = "Category", title = "Connected Dot Plot by Site")
+```
+```{r}
+# Combine the data frames
+abnormalspecificdetailed <- rbind(choaabnormalspecific_detailed, urmcabnormalspecific_detailed)
+
+# Step 1: Find common categories
+abnormalspecificdetailed1 <- abnormalspecificdetailed %>%
+  group_by(COMMON_NAME) %>%
+  summarise(site_count = n_distinct(Site)) %>%
+  filter(site_count == 2) %>%
+  pull(COMMON_NAME)
+
+# Step 2: Filter the original data frame to include only categories that appear in both sites
+filtered_abnormalspecificdetailed <- abnormalspecificdetailed %>%
+  filter(COMMON_NAME %in% abnormalspecificdetailed1)
+write.csv(filtered_abnormalspecificdetailed, "luca.csv", row.names = FALSE)
+
+# Print the filtered data frame
+print(filtered_abnormalspecificdetailed)
+
+
+```
+group name maybe
+```{r}
+choaabnormal_group_specific <- choaabnormal %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  )) %>%
+  group_by(GROUP_NAME) %>%
+  summarise(
+    total_count = n(),  # Count the total occurrences per GROUP_NAME
+    total_percentage = round((total_count / nrow(choaabnormal)) * 100, 2)  # Overall percentage
+  ) %>%
+  mutate(Site = "CHOA") %>%
+  filter(total_percentage > 2)  # Filter based on overall percentage for GROUP_NAME
+
+# Step 2: Group by both GROUP_NAME and RESULT_FLAG, and calculate percentage based on total GROUP_NAME count
+choaabnormal_group_detailed <- choaabnormal %>%
+  filter(GROUP_NAME %in% choaabnormal_group_specific$GROUP_NAME) %>%  # Keep only filtered GROUP_NAME
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Ensure consistency
+    TRUE ~ RESULT_FLAG
+  )) %>%
+  group_by(GROUP_NAME, RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences
+    total_count_group_name = sum(count)  # Get total count for each GROUP_NAME
+  ) %>%
+  left_join(choaabnormal_group_specific, by = "GROUP_NAME") %>%  # Join to get the total count for each GROUP_NAME
+  mutate(
+    percentage = round((count / total_count) * 100, 2)  # Calculate percentage for each RESULT_FLAG within GROUP_NAME
+  ) %>%
+  mutate(Site = "CHOA")
+
+choaabnormal_group_detailed <- choaabnormal_group_detailed %>%
+  select(GROUP_NAME, RESULT_FLAG, percentage, Site )
+
+choaabnormal_group_detailed <- choaabnormal_group_detailed %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+# Create the bar plot for GROUP_NAME
+ggplot(choaabnormal_group_detailed, aes(x = GROUP_NAME, y = percentage, fill = RESULT_FLAG)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Distribution of Result Flags by Group Name (CHOA)",
+       x = "Group Name",
+       y = "Percentage",
+       fill = "Result Flag") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))  # Rotate x-axis labels for readability
+
+```
+```{r}
+urmcabnormal_group_specific <- urmcabnormal %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  )) %>%
+  group_by(GROUP_NAME) %>%
+  summarise(
+    total_count = n(),  # Count the total occurrences per GROUP_NAME
+    total_percentage = round((total_count / nrow(urmcabnormal)) * 100, 2)  # Overall percentage
+  ) %>%
+  mutate(Site = "URMC") %>%
+  filter(total_percentage > 2)  # Filter based on overall percentage for GROUP_NAME
+
+# Step 2: Group by both GROUP_NAME and RESULT_FLAG, and calculate percentage based on total GROUP_NAME count
+urmcabnormal_group_detailed <- urmcabnormal %>%
+  filter(GROUP_NAME %in% urmcabnormal_group_specific$GROUP_NAME) %>%  # Keep only filtered GROUP_NAME
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Ensure consistency
+    TRUE ~ RESULT_FLAG
+  )) %>%
+  group_by(GROUP_NAME, RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences
+    total_count_group_name = sum(count)  # Get total count for each GROUP_NAME
+  ) %>%
+  left_join(urmcabnormal_group_specific, by = "GROUP_NAME") %>%  # Join to get the total count for each GROUP_NAME
+  mutate(
+    percentage = round((count / total_count) * 100, 2)  # Calculate percentage for each RESULT_FLAG within GROUP_NAME
+  ) %>%
+  mutate(Site = "URMC")
+
+urmcabnormal_group_detailed <- urmcabnormal_group_detailed %>%
+  select(GROUP_NAME, RESULT_FLAG, percentage, Site )
+
+urmcabnormal_group_detailed <- urmcabnormal_group_detailed %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+# Create the bar plot for GROUP_NAME
+ggplot(urmcabnormal_group_detailed, aes(x = GROUP_NAME, y = percentage, fill = RESULT_FLAG)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Distribution of Result Flags by Group Name (URMC)",
+       x = "Group Name",
+       y = "Percentage",
+       fill = "Result Flag") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))  # Rotate x-axis labels for readability
+```
+```{r}
+idk <- rbind(urmcabnormal_group_detailed, choaabnormal_group_detailed)
+write.csv(idk, "lunch.csv", row.names = FALSE)
+
+library(ggplot2)
+
+# Assuming you have combined the URMC and CHOA datasets into one, with a column for 'Site'
+ggplot(idk, aes(x = GROUP_NAME, y = percentage, fill = RESULT_FLAG)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(title = "Distribution of Result Flags by Group Name and Site",
+       x = "Group Name",
+       y = "Percentage",
+       fill = "Result Flag") +
+  facet_wrap(~ Site, ncol = 2) +  # Facet by Site (URMC, CHOA)
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))  # Rotate x-axis labels for readability
+```
+Ok so now we're going to break it down into high/low/normal 
+```{r}
+nonegroup <- idk %>%
+    filter(RESULT_FLAG %in% c("none"))
+highgroup <- idk %>%
+      filter(RESULT_FLAG %in% c("high"))
+lowgroup <- idk %>%
+        filter(RESULT_FLAG %in% c("low"))
+lowgroup <- lowgroup %>%
+  # Standardize the RESULT_FLAG column to combine all variations of "low"
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%  # Remove extra spaces and convert to lowercase
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low") ~ "low",  # Merge all variations of "low"
+    TRUE ~ RESULT_FLAG  # Keep everything else the same
+  )) %>%
+  filter(RESULT_FLAG == "low")
+
+ggplot(nonegroup, aes(x = percentage, y = GROUP_NAME, group = GROUP_NAME, color = Site)) +
+  geom_point(size = 3) +
+  geom_line(aes(group = GROUP_NAME)) +
+  theme_minimal() +
+  labs(x = "Total Percentage of Normal Orders", y = "Category", title = "Connected Dot Plot by Site")
+
+ ggplot(highgroup, aes(x = percentage, y = GROUP_NAME, group = GROUP_NAME, color = Site)) +
+  geom_point(size = 3) +
+  geom_line(aes(group = GROUP_NAME)) +
+  theme_minimal() +
+  labs(x = "Total Percentage of High Orders", y = "Category", title = "Connected Dot Plot by Site") 
+ggplot(lowgroup, aes(x = percentage, y = GROUP_NAME, group = GROUP_NAME, color = Site)) +
+  geom_point(size = 3) +
+  geom_line(aes(group = GROUP_NAME)) +
+  theme_minimal() +
+  labs(x = "Total Percentage of Low Orders", y = "Category", title = "Connected Dot Plot by Site")  
+```
+First we're goign to look at blood gas
+```{r}
+bloodgasurmc <- urmcabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+bloodgasurmc <- bloodgasurmc %>%
+  mutate(Site = "URMC") %>%
+  filter(COMMON_NAME %in% c("CO2"))
+bloodgasurmc <- bloodgasurmc %>%
+    mutate(VALUE = as.numeric(VALUE)) 
+bloodgasurmc <- bloodgasurmc %>%
+    filter(!is.na(VALUE))  # Remove rows where the column has NA values
+# Convert the column to numeric
+
+summary(bloodgasurmc$VALUE)
+```
+ok so now I'm thinking of making a histogram. The first thing I want to do is filter the data so its only 5th to 95th percentile 
+```{r}
+bloodgasurmc <- bloodgasurmc
+lower_bound <- quantile(bloodgasurmc$VALUE, 0.05, na.rm = TRUE)
+upper_bound <- quantile(bloodgasurmc$VALUE, 0.95, na.rm = TRUE)
+
+
+bloodgasurmc <- bloodgasurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+bloodgasurmc <- bloodgasurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+bloodgasurmc <- bloodgasurmc %>%
+    filter(VALUE >= lower_bound & VALUE <= upper_bound)
+bloodgasurmc <- bloodgasurmc %>%
+  filter(VALUE >= -3 & VALUE <= 50)
+ggplot(bloodgasurmc, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 3, position = "fill") +  # Bin width of 8
+  labs(title = "Distribution of Blood Gas Values by Alarm Level",
+       x = "Blood Gas Value",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+summary(bloodgasurmc$VALUE)
+
+```
+Now we're going to do it for CHOA
+```{r}
+bloodgaschoa <- choaabnormal %>%
+  select(GROUP_NAME, RESULT_FLAG, VALUE)
+
+bloodgaschoa <- bloodgaschoa %>%
+  mutate(Site = "CHOA") %>%
+  filter(GROUP_NAME %in% c("Blood Gas"))
+
+bloodgaschoa <- bloodgaschoa %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+bloodgaschoa <- bloodgaschoa %>%
+  filter(!is.na(VALUE))  # Remove rows where the column has NA values
+
+bloodgaschoa <- bloodgaschoa
+lower_bound <- quantile(bloodgaschoa$VALUE, 0.05, na.rm = TRUE)
+upper_bound <- quantile(bloodgaschoa$VALUE, 0.95, na.rm = TRUE)
+
+bloodgaschoa <- bloodgaschoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+bloodgaschoa <- bloodgaschoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+bloodgaschoa <- bloodgaschoa %>%
+  filter(VALUE >= lower_bound & VALUE <= upper_bound)
+
+bloodgaschoa <- bloodgaschoa %>%
+  filter(VALUE >= -3 & VALUE <= 50)
+
+ggplot(bloodgaschoa, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 3, position = "fill") +  # Bin width of 3
+  labs(title = "Distribution of Blood Gas Values by Alarm Level (CHOA)",
+       x = "Blood Gas Value",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Now lets do the same for chemistry 
+```{r}
+chemistrychoa <- choaabnormal %>%
+  select(GROUP_NAME, RESULT_FLAG, VALUE)
+
+chemistrychoa <- chemistrychoa %>%
+  mutate(Site = "CHOA") %>%
+  filter(GROUP_NAME %in% c("Chemistry"))
+chemistrychoa <- chemistrychoa %>%
+  mutate(VALUE = as.numeric(VALUE))
+summary(chemistrychoa$VALUE)
+chemistrychoa <- chemistrychoa %>%
+  filter(!is.na(VALUE))
+cutoff_value <- 175  # You can adjust this to 200 if needed
+
+chemistrychoa <- chemistrychoa %>%
+  filter(VALUE >= -3 & VALUE <= cutoff_value)
+chemistrychoa <- chemistrychoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+chemistrychoa <- chemistrychoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+ggplot(chemistrychoa, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 3, position = "fill") +  # Bin width of 3
+  labs(title = "Distribution of Blood Gas Values by Alarm Level (CHOA)",
+       x = "Chemistry Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+```{r}
+chemistryurmc <- urmcabnormal %>%
+  select(GROUP_NAME, RESULT_FLAG, VALUE)
+
+chemistryurmc <- chemistryurmc %>%
+  mutate(Site = "URMC") %>%
+  filter(GROUP_NAME %in% c("Chemistry"))
+
+chemistryurmc <- chemistryurmc %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(chemistryurmc$VALUE)
+
+chemistryurmc <- chemistryurmc %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 175  # You can adjust this to 200 if needed
+
+chemistryurmc <- chemistryurmc %>%
+  filter(VALUE >= -3 & VALUE <= cutoff_value)
+
+chemistryurmc <- chemistryurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+chemistryurmc <- chemistryurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+ggplot(chemistryurmc, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 3, position = "fill") +  # Bin width of 3
+  labs(title = "Distribution of Chemistry Values by Alarm Level (URMC)",
+       x = "Chemistry Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Now we're going to see it together
+```{r}
+combimed_chemistry <- rbind(chemistrychoa, chemistryurmc)
+ggplot(combimed_chemistry, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 3, position = "fill") +  # Adjust bin width as needed
+  labs(title = "Distribution of Chemistry Values by Alarm Level (URMC vs CHOA)",
+       x = "Chemistry Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  facet_wrap(~ Site) +  # Facet by Site to create side-by-side plots
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) 
+```
+Now the same for blood
+```{r}
+# Combine the blood gas datasets for URMC and CHOA
+combinedblood <- rbind(bloodgaschoa, bloodgasurmc)
+
+# Create the plot with corrected labels
+ggplot(combinedblood, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 3, position = "fill") +  # Adjust bin width as needed
+  labs(title = "Distribution of Blood Gas Values by Alarm Level (URMC vs CHOA)",
+       x = "Blood Gas Values",  # Update x-axis label to reflect blood gas values
+       y = "Percentage",
+       fill = "Alarm Level") +
+  facet_wrap(~ Site) +  # Facet by Site to create side-by-side plots
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))  # Rotate x-axis labels for readability
+```
+OK so now I"m going to focus on Common Name
+```{r}
+commonnameurmc <- urmcabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG) %>%
+group_by(COMMON_NAME) %>%
+  summarize(count = n()) %>%
+    mutate(percentage = (count / sum(count)) * 100) %>%
+    mutate(percentage = round(percentage, 2)) %>%
+  mutate(Site = "URMC")
+commonnamechoa <- choaabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG) %>%
+group_by(COMMON_NAME) %>%
+  summarize(count = n()) %>%
+    mutate(percentage = (count / sum(count)) * 100) %>%
+    mutate(percentage = round(percentage, 2)) %>%
+  mutate(Site = "CHOA")
+commonname <- rbind(commonnamechoa, commonnameurmc)
+
+common_names <- intersect(
+  commonname %>% filter(Site == "URMC") %>% pull(COMMON_NAME),  # COMMON_NAME for URMC
+  commonname %>% filter(Site == "CHOA") %>% pull(COMMON_NAME)   # COMMON_NAME for CHOA
+)
+
+# Step 3: Filter the original datasets (commonnameurmc and commonnamechoa) to keep only common `COMMON_NAME` values
+commonnameurmc_filtered <- commonnameurmc %>%
+  filter(COMMON_NAME %in% common_names)
+
+commonnamechoa_filtered <- commonnamechoa %>%
+  filter(COMMON_NAME %in% common_names)
+```
+Ok so thats filtered so now we're going to make it into a graph 
+```{r}
+commanname1 <- commanname1 %>%
+commannam
+commanna
+
+common_names <- intersect(
+  commonnameurmc$COMMON_NAME,  # COMMON_NAME for URMC
+  commonnamechoa$COMMON_NAME   # COMMON_NAME for CHOA
+)
+print(common_names)
+```
+```{r}
+commonname2urmc <- urmcabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG)
+common_names_list <- c("ALBUMIN", "BILIRUBIN DIRECT", "CALCIUM", "CHLORIDE", 
+                       "CO2", "CREATININE", "FIBRINOGEN", "GLUCOSE", 
+                       "MAGNESIUM", "PHOSPHORUS", "POTASSIUM", "PROTIME", 
+                       "SODIUM", "WBC")
+commonname2urmc <- commonname2urmc %>%
+    filter(COMMON_NAME %in% common_names_list)
+commonname2urmc <- commonname2urmc %>%
+  mutate(Site = "URMC")
+
+commonname2choa <- choaabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG)
+common_names_list <- c("ALBUMIN", "BILIRUBIN DIRECT", "CALCIUM", "CHLORIDE", 
+                       "CO2", "CREATININE", "FIBRINOGEN", "GLUCOSE", 
+                       "MAGNESIUM", "PHOSPHORUS", "POTASSIUM", "PROTIME", 
+                       "SODIUM", "WBC")
+commonname2choa <- commonname2choa %>%
+    filter(COMMON_NAME %in% common_names_list)
+commonname2choa <- commonname2choa %>%
+  mutate(Site = "CHOA")
+```
+Ok jeez, so now we're going to filter it so its just the None high and low values 
+```{r}
+commonname2choa <- commonname2choa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+commonname2choa <- commonname2choa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+commonname2urmc <- commonname2urmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+commonname2urmc <- commonname2urmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+```
+Now we're going to seperate by percentage
+```{r}
+commonname3urmc <- commonname2urmc %>%
+  group_by(COMMON_NAME, RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences for each RESULT_FLAG within each COMMON_NAME
+    .groups = "drop"  # Ungroup after summarising
+  ) %>%
+  group_by(COMMON_NAME) %>%
+  mutate(
+    total = sum(count),  # Total count for each COMMON_NAME
+    percentage = round((count / total) * 100, 2)  # Percentage for each RESULT_FLAG within COMMON_NAME
+  )
+zurmc <- commonname3urmc %>%
+  select(COMMON_NAME, RESULT_FLAG, percentage) %>%
+  mutate(Site = "URMC")
+```
+For CHOA
+```{r}
+commonname3choa <- commonname2choa %>%
+  group_by(COMMON_NAME, RESULT_FLAG) %>%
+  summarise(
+    count = n(),  # Count the number of occurrences for each RESULT_FLAG within each COMMON_NAME
+    .groups = "drop"  # Ungroup after summarising
+  ) %>%
+  group_by(COMMON_NAME) %>%
+  mutate(
+    total = sum(count),  # Total count for each COMMON_NAME
+    percentage = round((count / total) * 100, 2)  # Percentage for each RESULT_FLAG within COMMON_NAME
+  )
+zchoa <- commonname3choa %>%
+  select(COMMON_NAME, RESULT_FLAG, percentage) %>%
+  mutate(Site = "CHOA")
+```
+
+```{r}
+bothcommonname <- rbind(zchoa, zurmc) %>%
+   filter(RESULT_FLAG %in% c("none"))
+ggplot(bothcommonname, aes(x = percentage, y = COMMON_NAME, group = COMMON_NAME, color = Site)) +
+  geom_point(size = 3) +
+  geom_line(aes(group = COMMON_NAME)) +
+  theme_minimal() +
+  labs(x = "Total Percentage", y = "Category", title = "Connected Dot Plot by Site")
+```
+Ok so first one I'm going to look at is Bilirubin
+```{r}
+bilirubinurmc <- urmcabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+bilirubinurmc <- bilirubinurmc %>%
+  mutate(Site = "URMC") %>%
+  filter(COMMON_NAME %in% c("BILIRUBIN DIRECT"))
+
+bilirubinurmc <- bilirubinurmc %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(bilirubinurmc$VALUE)
+
+bilirubinurmc <- bilirubinurmc %>%
+  filter(!is.na(VALUE))
+
+
+cutoff_value <- 3.5  # You can adjust this to 200 if needed
+
+bilirubinurmc <- bilirubinurmc %>%
+  filter(VALUE >= -3 & VALUE <= cutoff_value)
+
+bilirubinurmc <- bilirubinurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+bilirubinurmc <- bilirubinurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+ggplot(bilirubinurmc, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = .22, position = "fill") +  # Bin width of 3
+  labs(title = "Distribution of Chemistry Values by Alarm Level (URMC)",
+       x = "Chemistry Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+```
+```{r}
+bilirubinchoa <- choaabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+bilirubinchoa <- bilirubinchoa %>%
+  mutate(Site = "CHOA") %>%
+  filter(COMMON_NAME %in% c("BILIRUBIN DIRECT"))
+
+bilirubinchoa <- bilirubinchoa %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(bilirubinchoa$VALUE)
+
+bilirubinchoa <- bilirubinchoa %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 3.5  # Cutoff value
+
+bilirubinchoa <- bilirubinchoa %>%
+  filter(VALUE >= -3 & VALUE <= cutoff_value)
+
+bilirubinchoa <- bilirubinchoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+bilirubinchoa <- bilirubinchoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+ggplot(bilirubinchoa, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 0.22, position = "fill") +  # Bin width of 0.22
+  labs(title = "Distribution of Bilirubin Direct Values by Alarm Level (CHOA)",
+       x = "Bilirubin Direct Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Huh ok now we're  going to do Gluocsoe
+```{r}
+glucosechoa <- choaabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+glucosechoa <- glucosechoa %>%
+  mutate(Site = "CHOA") %>%
+  filter(COMMON_NAME %in% c("GLUCOSE"))
+
+glucosechoa <- glucosechoa %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(glucosechoa$VALUE)
+
+glucosechoa <- glucosechoa %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 200  # Cutoff value
+
+glucosechoa <- glucosechoa %>%
+  filter(VALUE >= -3 & VALUE <= cutoff_value)
+
+glucosechoa <- glucosechoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+glucosechoa <- glucosechoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+ggplot(glucosechoa, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 5, position = "fill") +  # Adjust bin width if necessary
+  labs(title = "Distribution of Glucose Values by Alarm Level (URMC)",
+       x = "Glucose Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+    scale_x_continuous(breaks = seq(0, 200, by = 15)) 
+```
+```{r}
+glucoseurmc <- urmcabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+glucoseurmc <- glucoseurmc %>%
+  mutate(Site = "URMC") %>%
+  filter(COMMON_NAME %in% c("GLUCOSE"))
+
+glucoseurmc <- glucoseurmc %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(glucoseurmc$VALUE)
+
+glucoseurmc <- glucoseurmc %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 200  # Cutoff value, you can adjust this to 200 if needed
+
+glucoseurmc <- glucoseurmc %>%
+  filter(VALUE >= 0 & VALUE <= cutoff_value)
+
+glucoseurmc <- glucoseurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",  # Merge "high" and "high panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+glucoseurmc <- glucoseurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",  # Merge "low" and "low panic"
+    TRUE ~ RESULT_FLAG  # Keep all other RESULT_FLAG values the same
+  ))
+
+ggplot(glucoseurmc, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 5, position = "fill") +  # Adjust bin width if necessary
+  labs(title = "Distribution of Glucose Values by Alarm Level (URMC)",
+       x = "Glucose Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+    scale_x_continuous(breaks = seq(0, 200, by = 15))   # Set x-axis breaks every 15 units
+
+```
+Ok so now we're goign to do sodium 
+```{r}
+sodiumurmc <- urmcabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+sodiumurmc <- sodiumurmc %>%
+  mutate(Site = "URMC") %>%
+  filter(COMMON_NAME %in% c("SODIUM"))
+
+sodiumurmc <- sodiumurmc %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(sodiumurmc$VALUE)
+
+sodiumurmc <- sodiumurmc %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 160  # Adjust the cutoff as necessary
+
+sodiumurmc <- sodiumurmc %>%
+  filter(VALUE >= 0 & VALUE <= cutoff_value)
+
+sodiumurmc <- sodiumurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",
+    TRUE ~ RESULT_FLAG
+  ))
+
+sodiumurmc <- sodiumurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",
+    TRUE ~ RESULT_FLAG
+  ))
+
+ggplot(sodiumurmc, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 5, position = "fill") +
+  labs(title = "Distribution of Sodium Values by Alarm Level (URMC)",
+       x = "Sodium Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  scale_x_continuous(breaks = seq(0, 150, by = 15)) +  # Adjust breakpoints if needed
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Sodium CHOA
+```{r}
+sodiumchoa <- choaabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+sodiumchoa <- sodiumchoa %>%
+  mutate(Site = "CHOA") %>%
+  filter(COMMON_NAME %in% c("SODIUM"))
+
+sodiumchoa <- sodiumchoa %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(sodiumchoa$VALUE)
+
+sodiumchoa <- sodiumchoa %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 160  # Adjust the cutoff as necessary
+
+sodiumchoa <- sodiumchoa %>%
+  filter(VALUE >= 0 & VALUE <= cutoff_value)
+
+sodiumchoa <- sodiumchoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",
+    TRUE ~ RESULT_FLAG
+  ))
+
+sodiumchoa <- sodiumchoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",
+    TRUE ~ RESULT_FLAG
+  ))
+
+ggplot(sodiumchoa, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 5, position = "fill") +
+  labs(title = "Distribution of Sodium Values by Alarm Level (CHOA)",
+       x = "Sodium Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  scale_x_continuous(breaks = seq(0, 150, by = 15)) +  # Adjust breakpoints if needed
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Now Creatinine 
+```{r}
+creatinineurmc <- urmcabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+creatinineurmc <- creatinineurmc %>%
+  mutate(Site = "URMC") %>%
+  filter(COMMON_NAME %in% c("CREATININE"))
+
+creatinineurmc <- creatinineurmc %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(creatinineurmc$VALUE)
+
+creatinineurmc <- creatinineurmc %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 1  # Adjust the cutoff as necessary
+
+creatinineurmc <- creatinineurmc %>%
+  filter(VALUE >= 0 & VALUE <= cutoff_value)
+
+creatinineurmc <- creatinineurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",
+    TRUE ~ RESULT_FLAG
+  ))
+
+creatinineurmc <- creatinineurmc %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",
+    TRUE ~ RESULT_FLAG
+  ))
+
+ggplot(creatinineurmc, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = .05, position = "fill") +
+  labs(title = "Distribution of Creatinine Values by Alarm Level (URMC)",
+       x = "Creatinine Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  scale_x_continuous(breaks = seq(0, 1, by = .1)) +  # Adjust breakpoints if needed
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+```{r}
+creatininechoa <- choaabnormal %>%
+  select(COMMON_NAME, RESULT_FLAG, VALUE)
+
+creatininechoa <- creatininechoa %>%
+  mutate(Site = "CHOA") %>%
+  filter(COMMON_NAME %in% c("CREATININE"))
+
+creatininechoa <- creatininechoa %>%
+  mutate(VALUE = as.numeric(VALUE))
+
+summary(creatininechoa$VALUE)
+
+creatininechoa <- creatininechoa %>%
+  filter(!is.na(VALUE))
+
+cutoff_value <- 1  # Adjust the cutoff as necessary
+
+creatininechoa <- creatininechoa %>%
+  filter(VALUE >= 0 & VALUE <= cutoff_value)
+
+creatininechoa <- creatininechoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("high", "high panic") ~ "high",
+    TRUE ~ RESULT_FLAG
+  ))
+
+creatininechoa <- creatininechoa %>%
+  mutate(RESULT_FLAG = trimws(tolower(RESULT_FLAG))) %>%
+  mutate(RESULT_FLAG = case_when(
+    RESULT_FLAG %in% c("low", "low panic") ~ "low",
+    TRUE ~ RESULT_FLAG
+  ))
+
+# Calculate quartiles
+quartiles <- quantile(creatininechoa$VALUE, probs = c(0.25, 0.5, 0.75), na.rm = TRUE)
+
+# Plot with quartile markers
+ggplot(creatininechoa, aes(x = VALUE, fill = RESULT_FLAG)) +
+  geom_histogram(binwidth = 0.06, position = "fill") +
+  labs(title = "Distribution of Creatinine Values by Alarm Level (CHOA)",
+       x = "Creatinine Values",
+       y = "Percentage",
+       fill = "Alarm Level") +
+  scale_x_continuous(breaks = seq(0, 1, by = 0.1)) +  # Adjust x-axis breaks as needed
+  geom_vline(xintercept = quartiles[1], color = "blue", linetype = "dashed", size = 1) +  # Q1
+  geom_vline(xintercept = quartiles[2], color = "red", linetype = "dashed", size = 1) +   # Median (Q2)
+  geom_vline(xintercept = quartiles[3], color = "green", linetype = "dashed", size = 1) +  # Q3
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+Some code for the graphs wans't in the code before so I created it with values straight from the data set 
+```{r}
+lab_totals <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 4),
+  Category = rep(c("Chemistry", "Blood Gas", "CBC", "Hepatic Panels"), times = 2),
+  TotalPercent = c(49, 22, 13, 12.5, 45, 32, 16, 5)
+)
+
+# Step 2: Plot
+ggplot(lab_flags_long, aes(x = Category, y = Percent, fill = Flag)) +
+  geom_bar(stat = "identity", position = "stack", width = 0.6) +
+  geom_text(
+    data = lab_totals,
+    aes(x = Category, y = TotalPercent, label = paste0(TotalPercent, "%")),
+    vjust = -0.4,
+    size = 3,
+    inherit.aes = FALSE
+  ) +
+  facet_wrap(~ Site, nrow = 1) +
+  scale_fill_manual(values = c("Abnormal" = "#e78b84", "Normal" = "#4dc3c7")) +
+  labs(
+    y = "Percentage",
+    x = "Lab Category"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+    panel.spacing = unit(2, "lines")
+  )
+```
+```{r}
+# CHOA Orderset Data
+choa_orderset <- data.frame(
+  Site = "CHOA",
+  Category = c(
+    "Anesthetics and Analgesics",
+    "Anticoagulants",
+    "Antiseptics/Disinfectants",
+    "Bronchodilators and Respiratory Treatments",
+    "Electrolyte and Fluid Replacement",
+    "Sedatives/Anxiolytics"
+  ),
+  Count = c(17661, 56401, 8721, 12602, 50352, 11938)
+)
+
+choa_orderset$Percentage <- round(100 * choa_orderset$Count / sum(choa_orderset$Count), 2)
+
+# URMC Orderset Data
+urmc_orderset <- data.frame(
+  Site = "URMC",
+  Category = c(
+    "Anesthetics and Analgesics",
+    "Anticoagulants",
+    "Electrolyte and Fluid Replacement",
+    "Nutritional/Other"
+  ),
+  Count = c(8543, 2198, 2488, 765)
+)
+
+urmc_orderset$Percentage <- round(100 * urmc_orderset$Count / sum(urmc_orderset$Count), 2)
+
+# Combine both
+combined_orderset <- rbind(choa_orderset, urmc_orderset)
+
+combined_orderset
+library(ggplot2)
+
+# Make sure combined_orderset is your data frame from earlier
+ggplot(combined_orderset, aes(x = Site, y = Percentage, fill = Category)) +
+  geom_bar(stat = "identity") +
+  labs(
+     
+    x = "Site",
+    y = "Percentage"
+  ) +
+  scale_y_continuous(labels = scales::percent_format(scale = 1)) +
+  theme_minimal() +
+  theme(
+    axis.title = element_text(size = 12),
+    plot.title = element_text(size = 14, face = "bold"),
+    legend.title = element_blank()
+  )
+```
+```{r}
+lab_alerts <- data.frame(
+  Site = rep(c("URMC", "CHOA"), each = 3),
+  Category = rep(c("Normal", "Panic", "High Panic"), times = 2),
+  Percent = c(
+    51, 22, 27,  # URMC: 49% abnormal = 27% high panic + 22% panic
+    44, 31, 25   # CHOA: 56% abnormal = 25% high panic + 31% panic
+  )
+)
+library(ggplot2)
+ggplot(lab_alerts, aes(x = Category, y = Percent, fill = Site)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(
+       y = "Percentage", x = "Alert Category") +
+  scale_fill_manual(values = c("URMC" = "#4dc3c7", "CHOA" = "#e78b84")) +
+  theme_minimal()
+```
+Now we're going to do ordersets 
+```{r}
+# Create the dataset
+orderset_usage <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 4),
+  Category = rep(c("Overall", "Nursing Orders", "Medications", "Labs"), times = 2),
+  Percent = c(
+    41, 78, 26, 22,   # CHOA
+    21, 46, 12, 14    # URMC
+  )
+)
+ggplot(orderset_usage, aes(x = Category, y = Percent, fill = Site)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.7), width = 0.6) +
+  scale_fill_manual(values = c("CHOA" = "#e78b84", "URMC" = "#4dc3c7")) +
+  labs(
+       y = "Percent of Orders in Order Sets", x = "Category") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 0, vjust = 0.5, hjust = 0.5))
+```
+Now lets see percentage 
+```{r}
+library(dplyr)
+library(ggplot2)
+
+# Original data
+orderset_usage <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 4),
+  Category = rep(c("Overall", "Nursing Orders", "Medications", "Labs"), times = 2),
+  Percent = c(41, 78, 26, 22, 21, 46, 12, 14)
+)
+
+# Normalize to sum to 100% within each Site
+orderset_stacked <- orderset_usage %>%
+  group_by(Site) %>%
+  mutate(Normalized = round(100 * Percent / sum(Percent), 2)) %>%
+  ungroup()
+ggplot(orderset_stacked, aes(x = Site, y = Normalized, fill = Category)) +
+  geom_bar(stat = "identity", width = 0.6) +
+  labs(
+    title = "Relative Distribution of Order Set Usage by Category",
+    y = "Percentage of Order Set Usage",
+    x = "Site",
+    fill = "Category"
+  ) +
+  scale_y_continuous(labels = scales::percent_format(scale = 1)) +
+  scale_fill_manual(values = c(
+    "Overall" = "#cfcfcf",
+    "Nursing Orders" = "#f2b5b2",
+    "Medications" = "#84d2e0",
+    "Labs" = "#6abfbd"
+  )) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(size = 11),
+    plot.title = element_text(size = 14, face = "bold")
+  )
+```
+
+Now for order panels 
+```{r}
+library(ggplot2)
+order_distribution <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 6),
+  Category = rep(c("Chemistry", "Blood Gas", "CBC", "Hepatic Panels", "Other", "Anticoagulants"), times = 2),
+  Percent = c(
+    49, 22, 13, 12.5, 100 - 96.5, 85,  # CHOA
+    45, 32, 16, 5, 100 - 98, 22        # URMC
+  )
+)
+
+ggplot(order_distribution, aes(x = Percent, y = Category, color = Site)) +
+  geom_point(size = 3) +
+  geom_line(aes(group = Category), color = "gray70", linetype = "solid") +
+  scale_color_manual(values = c("CHOA" = "#e78b84", "URMC" = "#4dc3c7")) +
+  labs( x = "Percentage", y = "Order Category") +
+  theme_minimal()
+```
+Now for General Orderset Type 
+```{r}
+# Create the dataset
+orderset_purpose <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 4),
+  Purpose = rep(c("Admission", "Post-op Care", "Blood Administration", "Other"), times = 2),
+  Percent = c(
+    67, 24, 3, 100 - 94,  # CHOA
+    44, 27, 14, 100 - 85  # URMC
+  )
+)
+ggplot(orderset_purpose, aes(x = Site, y = Percent, fill = Purpose)) +
+  geom_bar(stat = "identity") +
+  scale_fill_manual(values = c(
+    "Admission" = "#4dc3c7",
+    "Post-op Care" = "#fdbf6f",
+    "Blood Administration" = "#e78b84",
+    "Other" = "#b2b2b2"
+  )) +
+  labs(
+       y = "Percentage of Order Sets", x = "Site") +
+  theme_minimal()
+```
+Now for nursing 
+```{r}
+nursing_orders <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 7),
+  Category = rep(c("Monitoring", "Communication", "Mobility", "Fluids", "Specialized Protocols", "Hygiene and Care", "Other"), times = 2),
+  Percent = c(
+    41, 12, 14, 12, 6.6, 6.5, 7.9,  # CHOA
+    41, 10, 10, 11, 17, 0, 11       # URMC
+  )
+)
+ggplot(nursing_orders, aes(x = Site, y = Percent, fill = Category)) +
+  geom_bar(stat = "identity") +
+  scale_fill_manual(values = c(
+    "Monitoring" = "#4dc3c7",
+    "Communication" = "#fdbf6f",
+    "Mobility" = "#cab2d6",
+    "Fluids" = "#a6cee3",
+    "Specialized Protocols" = "#e78b84",
+    "Hygiene and Care" = "#b2df8a",
+    "Other" = "#bdbdbd"
+  )) +
+  labs(
+       y = "Percentage", x = "Site") +
+  theme_minimal()
+# Create the dataset
+nursing_orders_in_set <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 5),
+  Category = rep(c("Monitoring", "Communication", "Mobility", "Fluids", "Specialized Protocols"), times = 2),
+  Percent_In_OrderSet = c(
+    100, 100, 100, 100, 100,    # CHOA
+    77, 19, 77, 100, 100        # URMC
+  )
+)
+ggplot(nursing_orders_in_set, aes(y = Category, x = Percent_In_OrderSet, color = Site)) +
+  geom_point(size = 4) +
+  geom_line(aes(group = Category), color = "gray70", linetype = "dashed") +
+  scale_color_manual(values = c("CHOA" = "#e78b84", "URMC" = "#4dc3c7")) +
+  labs(title = "Inclusion of Nursing Orders in Order Sets by Category",
+       x = "% Included in Order Set", y = "Category") +
+  theme_minimal()
+library(dplyr)
+
+nursing_labeled <- nursing_orders_in_set %>%
+  group_by(Category, Percent_In_OrderSet) %>%
+  summarise(Sites = paste(sort(Site), collapse = " & "), .groups = "drop")
+
+# Plot
+ggplot(nursing_labeled, aes(y = Category, x = Percent_In_OrderSet)) +
+  geom_point(size = 4, color = "#888888") +
+  geom_text(aes(label = Sites), hjust = -0.2, size = 3.5) +
+  labs(title = "Inclusion of Nursing Orders in Order Sets by Category",
+       x = "% Included in Order Set", y = "Category") +
+  xlim(0, 110) +  # give space for labels
+  theme_minimal()
+site_colors <- c("CHOA" = "#e78b84", "URMC" = "#4dc3c7")
+
+# Plot with color-coded labels and points
+ggplot(nursing_orders_in_set, aes(y = Category, x = Percent_In_OrderSet, color = Site)) +
+  geom_point(size = 4) +
+  geom_text(aes(label = Site), hjust = -0.2, size = 3.5, show.legend = FALSE) +
+  scale_color_manual(values = site_colors) +
+  labs(title = "Inclusion of Nursing Orders in Order Sets by Category",
+       x = "% Included in Order Set", y = "Category") +
+  xlim(0, 110) +
+  theme_minimal()
+library(dplyr)
+
+# Reshape your data: add a complementary "No Orderset" value
+nursing_orders_stacked <- nursing_orders_in_set %>%
+  mutate(OrderSet = "Orderset") %>%
+  bind_rows(
+    nursing_orders_in_set %>%
+      mutate(Percent_In_OrderSet = 100 - Percent_In_OrderSet, OrderSet = "No Orderset")
+  )
+library(ggplot2)
+
+ggplot(nursing_orders_stacked, aes(x = Category, y = Percent_In_OrderSet, fill = OrderSet)) +
+  geom_bar(stat = "identity") +
+  facet_wrap(~ Site) +
+  scale_fill_manual(values = c("Orderset" = "#4dc3c7", "No Orderset" = "#e78b84")) +
+  labs(
+       y = "Percentage", x = "Category") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+```
+ok now for Meds 
+```{r}
+orderset_df <- data.frame(
+  Site = rep(c("URMC", "CHOA"), times = c(3, 5)),
+  Category = c(
+    "Blood Gas",
+    "Liver Function",
+    "Hematology",
+    "Toxicology",
+    "Biomarkers",
+    "Hematology",
+    "Infectious Disease",
+    "Liver Function"
+  ),
+  Percent = c(
+    28.78, 44.32, 26.90,    # URMC
+    3.36, 6.33, 44.00, 5.30, 41.01   # CHOA
+  )
+)
+
+ 
+library(ggplot2)
+ggplot(orderset_df, aes(x = Site, y = Percent, fill = Category)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Distribution of Medication Orders by Category and Site",
+       x = "Site", y = "Percentage of Medication Orders") +
+  scale_fill_brewer(palette = "Set3") +
+  theme_minimal()
+```
+```{r}
+med_orderset_breakdown <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 8),
+  Category = rep(c(
+    "Liver", 
+    "Hematology", 
+    "Fluids", 
+    "Respiratory"
+  ), each = 2, times = 2),
+  OrderSet = rep(c("Orderset", "No Orderset"), times = 4 * 2),
+  Percent = c(
+    # CHOA
+    42.65, 57.35,
+    85.02, 14.98,
+    100.00, 0.00,
+    20.87, 79.13,
+    # URMC
+    17.59, 82.41,
+    22.38, 77.62,
+    15.70, 84.30,
+    0.00, 100.00
+  )
+)
+library(ggplot2)
+
+ggplot(med_orderset_breakdown, aes(x = Category, y = Percent, fill = OrderSet)) +
+  geom_bar(stat = "identity") +
+  facet_wrap(~ Site) +
+  scale_fill_manual(values = c("Orderset" = "#4dc3c7", "No Orderset" = "#e78b84")) +
+  labs(title = "Orderset Usage by Medication Category and Site",
+       y = "Percentage of Orders", x = "Medication Category") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+
+```
+Now for ordersets
+```{r}
+choa_data <- data.frame(
+  Site = "CHOA",
+  Category = c("Liver Function/Metabolism", "Hematology/Coagulation", 
+               "Infectious Disease/Inflammation", "Enzymes and Biomarkers", 
+               "Drug Levels/Toxicology", "Other"),
+  Percent = c(38.23, 31.87, 10.47, 7.35, 7.23, 4.85)  # last value is the remainder to make 100%
+)
+
+# URMC grouped data
+urmc_data <- data.frame(
+  Site = "URMC",
+  Category = c("Liver Function/Metabolism", "Hematology/Coagulation", 
+               "Blood Gas/Acid-Base Balance", "Drug Levels/Toxicology", 
+               "Electrolytes/Metabolism", "Other"),
+  Percent = c(36.31, 24.72, 20.26, 7.20, 3.47, 8.04)  # last value is the remainder to make 100%
+)
+
+# Combine into one data frame
+lab_orders_combined <- rbind(choa_data, urmc_data)
+ggplot(lab_orders_combined, aes(x = Site, y = Percent, fill = Category)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Distribution of Lab Orders by Category and Site",
+       y = "Percentage of Lab Orders", x = "Site") +
+  scale_fill_brewer(palette = "Set3") +
+  theme_minimal()
+```
+```{r}
+lab_orderset_breakdown <- data.frame(
+  Site = c(
+    rep("CHOA", 10),
+    rep("URMC", 10)
+  ),
+  Category = rep(c(
+    "Liver Function/Metabolism",
+    "Hematology/Coagulation",
+    "Blood Gas/Acid-Base Balance",
+    "Enzymes and Biomarkers",
+    "Infectious Disease/Inflammation"
+  ), each = 2, times = 2),
+  OrderSet = rep(c("Orderset", "No Orderset"), times = 5 * 2),
+  Percent = c(
+    # CHOA
+    24.16, 75.84,   # Liver
+    31.09, 68.91,   # Heme
+    0.00, 100.00,   # Blood Gas
+    19.40, 80.60,   # Enzymes
+    11.39, 88.61,   # ID
+    # URMC
+    17.59, 82.41,   # Liver
+    15.68, 84.32,   # Heme
+    20.47, 79.53,   # Blood Gas
+    0.00, 100.00,   # Enzymes
+    0.00, 100.00    # ID
+  )
+)
+library(ggplot2)
+
+library(ggplot2)
+
+ggplot(lab_orderset_breakdown, aes(x = Category, y = Percent, fill = OrderSet)) +
+  geom_bar(stat = "identity", position = "stack") +
+  facet_wrap(~ Site) +
+  scale_fill_manual(values = c("Orderset" = "#4dc3c7", "No Orderset" = "#e78b84")) +
+  labs(title = "Orderset Usage by Lab Category and Site",
+       x = "Lab Category", y = "Percentage of Lab Orders") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+
+
+
+```
+now for orderset 
+```{r}
+
+library(ggplot2)
+
+ggplot(lab_orderset_breakdown, aes(x = Category, y = Percent, fill = OrderSet)) +
+  geom_bar(stat = "identity", position = "stack") +
+  facet_wrap(~ Site) +
+  scale_fill_manual(values = c("Orderset" = "#4dc3c7", "No Orderset" = "#e78b84")) +
+  labs(title = "Orderset Usage by Lab Category and Site",
+       y = "Percentage", x = "Lab Category") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+
+```{r}
+lab_flags <- data.frame(
+  Site = rep(c("CHOA", "URMC"), each = 4),
+  Category = rep(c("Blood Gas", "Chemistry", "CBC", "Hepatic Panels"), times = 2),
+  Abnormal = c(59, 44, 58, 53, 53, 36, 16, 37),
+  Normal = 100 - c(59, 44, 58, 53, 53, 36, 16, 37)  # Calculated as 100 - Abnormal
+)
+library(tidyr)
+lab_flags_long <- pivot_longer(lab_flags, cols = c("Abnormal", "Normal"),
+                                names_to = "Flag", values_to = "Percent")
+
+# Plot
+ggplot(lab_flags_long, aes(x = Category, y = Percent, fill = Flag)) +
+  geom_bar(stat = "identity", position = "stack", aes(group = Site), width = 0.6) +
+  facet_wrap(~ Site, nrow = 1) +
+  scale_fill_manual(values = c("Abnormal" = "#e78b84", "Normal" = "#4dc3c7")) +
+  labs(
+       y = "Percentage", x = "Lab Category") +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+    panel.spacing = unit(2, "lines")
+  )
+```
+
